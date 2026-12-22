@@ -1,11 +1,13 @@
-const updated = '3 October 2026'
+import { supportEmail, supportMailto } from './lib/site'
+
+const updated = '22 December 2026'
 
 export function PrivacyContent() {
   return <div className="legal-content">
     <p className="legal-updated">Updated {updated}</p>
-    <p>Vazhi is a private travel journal with optional sharing. This notice describes the iPhone app and this website. Contact <a href="mailto:hello@vazhi.app">hello@vazhi.app</a> about privacy or a data request.</p>
+    <p>Vazhi is a private travel journal with optional sharing. This notice describes the iPhone app and this website. Contact <a href={supportMailto('Vazhi')}>{supportEmail}</a> about privacy or a data request.</p>
     <h2>What stays on your device</h2>
-    <p>Journeys, Moments, photos, and voice recordings start in the app's local storage. You can capture without an account. Journal sync sends selected Journey and Moment text, place identifiers or coordinates, and media type indicators; it does not upload your journal photo or voice-recording files. If you sign in, synced records are associated with your account. Optional video imports are a separate upload, described below.</p>
+    <p>Journeys, Moments, photos, and voice recordings start in the app's local storage. You can capture without an account. Journal sync sends selected Journey and Moment text, place identifiers or coordinates, the time zone where each Moment was captured, and media type indicators; it does not upload your journal photo or voice-recording files, so they exist only on the iPhone that made them. When you sign in on another iPhone, synced Journeys and Moments are copied to it without photos or recordings. Deleting a synced Journey or Moment removes it from our server and leaves a marker containing only its random identifier, so an older copy cannot be uploaded again. If you sign in, synced records are associated with your account. Optional video imports are a separate upload, described below.</p>
     <h2>Private saved places, Lists, and exports</h2>
     <p>Saved places are ideas for later, not a record of visits. Guest places and Lists stay on the device. When signed in, your personal labels, notes, categories, List details and memberships, place identifiers, provenance, and independently supplied locations sync privately through Convex. Copying guest places into an account requires confirmation. Photos stay device-local. Google names, addresses, and photos are not kept as a permanent library; temporary Google coordinates expire within 30 days and are excluded from private sync.</p>
     <p>CSV and KML files are parsed on your device and saved only after you confirm the preview. Vazhi does not scrape or automatically synchronize your Google Maps saved lists. Opening Maps shares the chosen destination with the external maps application; it does not copy your Lists into that account. Calendar exports include only the itinerary events you select, without private journal notes, photos, or audio. The single-event editor is provided by iOS; batch creation requests calendar write-only access. Exported calendar events are separate copies: later itinerary edits do not update them. Schedules and export receipts remain device-local in this release.</p>
@@ -19,7 +21,7 @@ export function PrivacyContent() {
     <p>On-device highlights and itinerary assistance use Apple's on-device model when available. They do not send those notes to a cloud AI provider. If you approve optional cloud fallback for highlights, text notes and place names from non-audio Moments are sent through Vazhi's backend to OpenAI to create highlights, summaries, tags, and tips. Voice transcripts, photos, audio, dates, coordinates, and Journey details are excluded. Vazhi asks for permission before sending that text. Cloud AI is optional and unavailable when its service is not configured.</p>
     <h2>Storage, control, and contact</h2>
     <p>Account deletion also removes account-owned saved places, Lists, memberships, pending private-place sync operations, and local account category metadata. Intentionally retained guest journals are not silently erased. A published guide must be withdrawn successfully before its local itinerary is deleted; if the service is unavailable, retry while online.</p>
-    <p>Local content can be removed from the app. Shared links can be closed, and published guides can be withdrawn. Closing a link stops new recommendations; it does not automatically erase records already received. To delete your cloud account and its associated content, use Profile → Settings → Delete cloud account in the iPhone app and confirm the request. Cloud cleanup runs after deletion; local journals remain as guest content on your device until you remove them. Subscription and transaction records held by Apple or RevenueCat may be retained for purchase verification or legal obligations. Apple subscriptions must be managed separately; deleting a Vazhi account does not cancel a subscription. For access requests or help, email <a href="mailto:hello@vazhi.app?subject=Vazhi%20privacy%20request">hello@vazhi.app</a>.</p>
+    <p>Local content can be removed from the app. Shared links can be closed, and published guides can be withdrawn. Closing a link stops new recommendations; it does not automatically erase records already received. To delete your cloud account and its associated content, use Profile → Settings → Delete cloud account in the iPhone app and confirm the request. Cloud cleanup runs after deletion; local journals remain as guest content on your device until you remove them. Subscription and transaction records held by Apple or RevenueCat may be retained for purchase verification or legal obligations. Apple subscriptions must be managed separately; deleting a Vazhi account does not cancel a subscription. For access requests or help, email <a href={supportMailto('Vazhi privacy request')}>{supportEmail}</a>.</p>
     <p>Vazhi does not sell personal data or use advertising trackers. The app does not request background location. Location is used when you choose to attach or select a place.</p>
   </div>
 }
@@ -35,13 +37,28 @@ export function TermsContent() {
     <h2>Subscriptions</h2>
     <p>Optional iPhone subscriptions are purchased and managed through Apple's App Store. The price, duration, renewal terms, and any available trial are shown before purchase. Payment is charged to your Apple account. Subscriptions renew automatically unless canceled before the current subscription period ends. Manage or cancel an active subscription through your Apple account; use Restore Purchases in the app to recover access.</p>
     <h2>Availability and changes</h2>
-    <p>Features may change or be unavailable during outages. We may update these terms as the service develops and will post the current version here. Contact <a href="mailto:hello@vazhi.app">hello@vazhi.app</a> with a question about the service.</p>
+    <p>Features may change or be unavailable during outages. We may update these terms as the service develops and will post the current version here. Contact <a href={supportMailto('Vazhi')}>{supportEmail}</a> with a question about the service.</p>
   </div>
 }
 
 export function ReportContent() {
   return <div className="legal-content">
     <p>To report a published guide, open that guide and select <strong>Report this guide</strong>. The form lets you flag a private or sensitive location, impersonation, unsafe information, or another concern. Reports go to our moderation queue and are not shown on the guide.</p>
-    <p>For an Ask the Way link or any other urgent content concern, email <a href="mailto:hello@vazhi.app?subject=Vazhi%20content%20report">hello@vazhi.app</a> with the link and a short description. Do not include more personal information than needed to explain the issue.</p>
+    <p>For an Ask the Way link or any other urgent content concern, email <a href={supportMailto('Vazhi content report')}>{supportEmail}</a> with the link and a short description. Do not include more personal information than needed to explain the issue.</p>
+  </div>
+}
+
+export function SupportContent() {
+  return <div className="legal-content">
+    <p>Need help with Vazhi, your account, or something you shared? Email <a href={supportMailto('Vazhi support')}>{supportEmail}</a>. Tell us which iPhone and iOS version you use, and what you expected to happen. Please don’t send passwords or private journal entries.</p>
+    <h2>Common questions</h2>
+    <h3>Where are my photos and voice notes?</h3>
+    <p>They stay on the iPhone that captured them and are not uploaded. Keep that iPhone backed up with iCloud or a computer.</p>
+    <h3>How do I stop an Ask link?</h3>
+    <p>Open <a href="/requests">Your requests</a> or the Inbox in the app and close the link.</p>
+    <h3>How do I delete my account?</h3>
+    <p>In the app, open Profile, then Settings, then Delete cloud account. This does not cancel an App Store subscription; manage that in your Apple account settings.</p>
+    <h3>How do I report something?</h3>
+    <p>See <a href="/report">Report content</a>.</p>
   </div>
 }

@@ -44,7 +44,7 @@ export default defineSchema({
     ownerAuthUserId: v.string(),
     sessionToken: v.string(),
     expiresAt: v.number(),
-  }).index('by_codeHash', ['codeHash']),
+  }).index('by_codeHash', ['codeHash']).index('by_ownerAuthUserId', ['ownerAuthUserId']),
   // Server-only encrypted Apple refresh tokens used solely to revoke consent
   // when deleting an account. Never included in owner/public projections.
   appleRevocationCredentials: defineTable({
@@ -81,6 +81,8 @@ export default defineSchema({
     destination: v.string(),
     journeyTitle: v.optional(v.string()),
     status: v.union(v.literal('open'), v.literal('closed')),
+    // Set by an operator; the owner cannot reopen the link afterwards.
+    closedByModeration: v.optional(v.boolean()),
     recommendationCount: v.number(),
     pendingRecommendationCount: v.number(),
     nextAcceptanceOrder: v.optional(v.number()),
@@ -122,7 +124,8 @@ export default defineSchema({
     submissionIDHash: v.string(),
     contentHash: v.string(),
     createdAt: v.number(),
-  }).index('by_askRequestId_and_submissionIDHash', ['askRequestId', 'submissionIDHash']),
+  }).index('by_askRequestId_and_submissionIDHash', ['askRequestId', 'submissionIDHash'])
+    .index('by_ownerAuthUserId', ['ownerAuthUserId']),
 
   blockedAskContributors: defineTable({
     ownerAuthUserId: v.string(),
@@ -239,6 +242,16 @@ export default defineSchema({
     lastSyncJobCreatedAt: v.optional(v.string()),
   }).index('by_ownerAuthUserId_and_localJourneyId', ['ownerAuthUserId', 'localJourneyId']),
 
+  // Permanent, content-free markers. Device UUIDs are never reused, so a late
+  // upload from an old queue or another phone can never undo a deletion.
+  journalTombstones: defineTable({
+    ownerAuthUserId: v.string(),
+    kind: v.union(v.literal('journey'), v.literal('moment')),
+    localId: v.string(),
+    localJourneyId: v.string(),
+    deletedAt: v.number(),
+  }).index('by_ownerAuthUserId_and_kind_and_localId', ['ownerAuthUserId', 'kind', 'localId']),
+
   syncedMoments: defineTable({
     ownerAuthUserId: v.string(),
     localMomentId: v.string(),
@@ -256,10 +269,14 @@ export default defineSchema({
     formattedAddress: v.optional(v.string()),
     placePrimaryType: v.optional(v.string()),
     assetKinds: v.array(v.string()),
+    // IANA zone where the Moment was captured. Absent on older records.
+    capturedTimeZone: v.optional(v.string()),
     updatedAt: v.number(),
     sourceUpdatedAt: v.optional(v.string()),
     lastSyncJobCreatedAt: v.optional(v.string()),
-  }).index('by_ownerAuthUserId_and_localMomentId', ['ownerAuthUserId', 'localMomentId']),
+  })
+    .index('by_ownerAuthUserId_and_localMomentId', ['ownerAuthUserId', 'localMomentId'])
+    .index('by_ownerAuthUserId_and_localJourneyId', ['ownerAuthUserId', 'localJourneyId']),
 
   // Account-level receipts for the optional cloud-AI quota. Never store source
   // text, IDs, prompts, coordinates, media, provider payloads, or responses.
@@ -283,6 +300,7 @@ export default defineSchema({
     displayName: v.optional(v.string()),
     bio: v.optional(v.string()),
     isPublic: v.boolean(),
+    hiddenByModeration: v.optional(v.boolean()),
     updatedAt: v.number(),
   })
     .index('by_ownerAuthUserId', ['ownerAuthUserId'])
@@ -292,6 +310,8 @@ export default defineSchema({
     ownerAuthUserId: v.string(),
     state: v.union(v.literal('pending'), v.literal('active')),
     phase: v.number(),
+    // Phase numbers and cursors are only meaningful within one purge plan.
+    plan: v.optional(v.number()),
     cursor: v.optional(v.string()),
     createdAt: v.number(),
   }).index('by_ownerAuthUserId', ['ownerAuthUserId']),
@@ -300,7 +320,7 @@ export default defineSchema({
     ownerAuthUserId: v.string(),
     handle: v.string(),
     createdAt: v.number(),
-  }).index('by_handle', ['handle']),
+  }).index('by_handle', ['handle']).index('by_ownerAuthUserId', ['ownerAuthUserId']),
 
   // Public guides are an explicit, immutable projection. They never point at
   // live Journeys, Moments, media, transcripts, or source coordinates.
@@ -379,6 +399,17 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index('by_reportId_and_createdAt', ['reportId', 'createdAt'])
-    .index('by_listingId_and_createdAt', ['listingId', 'createdAt']),
+    .index('by_listingId_and_createdAt', ['listingId', 'createdAt'])
+    .index('by_recommendationId', ['recommendationId']),
 
+  // Hourly counts of unexpected server failures. Codes are fixed strings from
+  // our own source; never user text, identifiers, or provider responses.
+  operationalFailures: defineTable({
+    code: v.string(),
+    hour: v.number(),
+    count: v.number(),
+    alerted: v.boolean(),
+  })
+    .index('by_code_and_hour', ['code', 'hour'])
+    .index('by_alerted_and_hour', ['alerted', 'hour']),
 })

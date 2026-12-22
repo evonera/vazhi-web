@@ -3,6 +3,7 @@ import { paginationOptsValidator } from 'convex/server'
 import { internal } from './_generated/api'
 import { internalMutation, mutation } from './_generated/server'
 import { authComponent } from './betterAuth/auth'
+import { isTombstoned } from './journal'
 import { durableMomentPlaceFields, getOutboxJobValidationError, isSnapshotNewer } from './syncValidation'
 
 const journey = v.object({
@@ -16,6 +17,7 @@ const moment = v.object({
   locality: v.optional(v.string()), country: v.optional(v.string()), placeSource: v.optional(v.string()),
   placeProviderID: v.optional(v.string()), formattedAddress: v.optional(v.string()),
   placePrimaryType: v.optional(v.string()), assetKinds: v.array(v.string()),
+  capturedTimeZone: v.optional(v.string()),
 })
 
 const outboxJob = v.object({
@@ -37,6 +39,8 @@ export const pushOutboxBatch = mutation({
     const ownerAuthUserId = String(user._id)
     const syncedJobIds: string[] = []
     const failedJobIds: string[] = []
+    // Acknowledged (also in syncedJobIds) but not stored: already deleted.
+    const deletedJobIds: string[] = []
 
     for (const item of args.jobs) {
       const completed = await ctx.db.query('syncedOutboxJobs')
@@ -56,6 +60,16 @@ export const pushOutboxBatch = mutation({
       }
 
       const journeySnapshot = item.journey!
+      // A deletion is final. Another phone, or a retry queued before it, may
+      // still hold this Journey; acknowledge the job without restoring it.
+      if (await isTombstoned(ctx, ownerAuthUserId, 'journey', journeySnapshot.id)) {
+        await ctx.db.insert('syncedOutboxJobs', {
+          ownerAuthUserId, jobId: item.jobId, actionType: item.actionType, completedAt: Date.now(),
+        })
+        syncedJobIds.push(item.jobId)
+        deletedJobIds.push(item.jobId)
+        continue
+      }
       const currentJourney = await ctx.db.query('syncedJourneys')
         .withIndex('by_ownerAuthUserId_and_localJourneyId', (q) => q
           .eq('ownerAuthUserId', ownerAuthUserId).eq('localJourneyId', journeySnapshot.id))
@@ -77,7 +91,10 @@ export const pushOutboxBatch = mutation({
         else await ctx.db.insert('syncedJourneys', journeyRecord)
       }
 
-      if (item.actionType === 'createMoment') {
+      const momentDeleted = item.actionType === 'createMoment' &&
+        await isTombstoned(ctx, ownerAuthUserId, 'moment', item.moment!.id)
+      if (momentDeleted) deletedJobIds.push(item.jobId)
+      if (item.actionType === 'createMoment' && !momentDeleted) {
         const validMoment = item.moment!
         const currentMoment = await ctx.db.query('syncedMoments')
           .withIndex('by_ownerAuthUserId_and_localMomentId', (q) => q
@@ -90,27 +107,17 @@ export const pushOutboxBatch = mutation({
           currentMoment.lastSyncJobCreatedAt,
         )
         if (shouldApplyMoment) {
-          const isGooglePlace = validMoment.placeSource?.toLowerCase() === 'google'
           const placeMetadata = durableMomentPlaceFields(validMoment)
           const momentRecord = {
             ownerAuthUserId, localMomentId: validMoment.id, localJourneyId: validMoment.journeyId,
             capturedAt: validMoment.capturedAt, note: validMoment.note, syncState: validMoment.syncState,
             ...placeMetadata, assetKinds: validMoment.assetKinds,
+            // Older apps omit the zone; their edits must not erase a known one.
+            ...(validMoment.capturedTimeZone === undefined ? {} : { capturedTimeZone: validMoment.capturedTimeZone }),
             updatedAt: Date.now(), sourceUpdatedAt: journeySnapshot.updatedAt, lastSyncJobCreatedAt: item.createdAt,
           }
           if (currentMoment) {
-            await ctx.db.patch(currentMoment._id, isGooglePlace
-              ? {
-                  ...momentRecord,
-                  latitude: undefined,
-                  longitude: undefined,
-                  placeName: undefined,
-                  locality: undefined,
-                  country: undefined,
-                  formattedAddress: undefined,
-                  placePrimaryType: undefined,
-                }
-              : momentRecord)
+            await ctx.db.patch(currentMoment._id, momentRecord)
           }
           else await ctx.db.insert('syncedMoments', momentRecord)
         }
@@ -121,7 +128,7 @@ export const pushOutboxBatch = mutation({
       })
       syncedJobIds.push(item.jobId)
     }
-    return { syncedJobIds, failedJobIds, serverTimestamp: Date.now() }
+    return { syncedJobIds, failedJobIds, deletedJobIds, serverTimestamp: Date.now() }
   },
 })
 

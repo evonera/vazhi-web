@@ -12,7 +12,9 @@ import { internal } from '../_generated/api'
 import { authCapabilities, deliverAuthEmail } from './configuration'
 import { RateLimiter } from '@convex-dev/rate-limiter'
 import { revokeAppleCredentialForDeletion } from '../appleTokenRevocation'
+import { trustedClientHeader } from '../authClient'
 
+const emailSendingPaths = new Set(['/sign-up/email', '/request-password-reset', '/send-verification-email'])
 const authLimiter = new RateLimiter(components.rateLimiter, {})
 
 export const authComponent = createClient<DataModel, typeof schema>(components.betterAuth, {
@@ -27,15 +29,18 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => betterAuth({
   secret: process.env.BETTER_AUTH_SECRET,
   trustedOrigins: [process.env.SITE_URL ?? 'http://localhost:5173', 'https://appleid.apple.com'],
   // Do not trust caller-controlled forwarded-IP headers at the public Convex
-  // origin. Until signed edge identity is available, use conservative shared
-  // endpoint buckets; never persist a visitor's raw IP address.
+  // origin. `trustedClientHeader` is overwritten on every request with a hashed
+  // identity (see authClient.ts), so callers cannot choose their own bucket and
+  // no raw IP address is stored. Without one, everybody shares a bucket.
   // Keep CSRF/origin checks active in tests as well as production.
-  advanced: { disableOriginCheck: false, ipAddress: { ipAddressHeaders: [] } },
+  advanced: { disableOriginCheck: false, ipAddress: { ipAddressHeaders: [trustedClientHeader] } },
   rateLimit: {
     enabled: true,
     window: 60,
     max: 100,
     customRules: {
+      // The library default of 3 per 10 seconds is too low for a shared bucket.
+      '/sign-in/social': { window: 60, max: 30 },
       '/sign-in/email': { window: 60, max: 20 },
       '/sign-up/email': { window: 60, max: 10 },
       '/request-password-reset': { window: 60, max: 10 },
@@ -56,7 +61,20 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => betterAuth({
           key: opaqueKey,
           config: { kind: 'token bucket', rate: rule.max, period: rule.window * 1000, capacity: rule.max },
         })
-        return { allowed: result.ok, retryAfter: result.ok ? null : Math.max(1, Math.ceil((result.retryAfter ?? rule.window * 1000) / 1000)) }
+        const retry = (retryAfter: number | undefined) => ({
+          allowed: false, retryAfter: Math.max(1, Math.ceil((retryAfter ?? rule.window * 1000) / 1000)),
+        })
+        if (!result.ok) return retry(result.retryAfter)
+        // Per-client limits do not stop one actor using many addresses, so
+        // endpoints that send email also have a ceiling across all clients.
+        const path = key.slice(key.indexOf('|') + 1)
+        if (emailSendingPaths.has(path)) {
+          const total = await authLimiter.limit(ctx, `auth-email-total:${path}`, {
+            config: { kind: 'token bucket', rate: 300, period: 3_600_000, capacity: 100 },
+          })
+          if (!total.ok) return retry(total.retryAfter)
+        }
+        return { allowed: true, retryAfter: null }
       },
     },
   },

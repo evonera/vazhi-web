@@ -6,6 +6,13 @@ import { MAX_REEL_VIDEO_BYTES } from '../src/lib/reelImportHTTP'
 import { accountMayAcceptWork } from './accountDeletion'
 import { authComponent } from './betterAuth/auth'
 
+/** Without a worker every import fails after its upload, so do not offer one. */
+export function reelImportCapabilities() {
+  const reelUploads = Boolean(process.env.MODAL_REEL_IMPORT_URL && process.env.MODAL_REEL_IMPORT_TOKEN &&
+    process.env.MODAL_IMPORT_CALLBACK_SECRET && process.env.CONVEX_SITE_URL?.startsWith('https://'))
+  return { reelUploads, reelLinks: reelUploads && process.env.REEL_URL_IMPORT_ENABLED === 'true' }
+}
+
 async function requireLiveOwner(ctx: MutationCtx, ownerAuthUserId: string) {
   if (!await accountMayAcceptWork(ctx, ownerAuthUserId)) {
     throw new ConvexError('This account is being deleted or is no longer available.')

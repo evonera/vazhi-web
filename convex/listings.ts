@@ -9,6 +9,7 @@ import { components } from './_generated/api'
 import { clean, sanitizePublicGuideStops } from './publicGuideSanitization'
 import { isDuplicateOpenReport, latestTakedownReportId, ownerMayTransitionListingStatus, reportHasActiveTakedown } from './moderationPolicy'
 import { accountDeletionRequested, accountMayAcceptWork } from './accountDeletion'
+import { requireAcceptableContent } from './contentFilter'
 
 const visibility = v.union(v.literal('public'), v.literal('unlisted'))
 const stop = v.object({
@@ -53,6 +54,9 @@ export const publishForOwner = internalMutation({
     const profile = await ctx.db.query('profiles').withIndex('by_ownerAuthUserId', (q) => q.eq('ownerAuthUserId', args.ownerAuthUserId)).unique()
     if (!profile?.handle) throw new ConvexError('Claim a profile handle before publishing a guide.')
     if (args.visibility === 'public' && !profile.isPublic) throw new ConvexError('Turn on your public profile before publishing a public guide.')
+    if (profile.hiddenByModeration) throw new ConvexError('Your public profile was hidden after a report. Contact Vazhi support for review.')
+    requireAcceptableContent(args.title, args.destination, args.subtitle,
+      ...args.stops.flatMap(item => [item.title, item.notes, item.authorTitle, item.placeName, item.locality]))
     const now = Date.now()
     const existing = await ctx.db.query('publicItineraryListings')
       .withIndex('by_ownerAuthUserId_and_localPathID', (q) => q.eq('ownerAuthUserId', args.ownerAuthUserId).eq('localPathID', args.localPathID))
@@ -162,7 +166,7 @@ export const getPublicProfileByHandle = internalQuery({
       const alias = await ctx.db.query('profileHandleAliases').withIndex('by_handle', (q) => q.eq('handle', handle)).unique()
       if (alias) profile = await ctx.db.query('profiles').withIndex('by_ownerAuthUserId', (q) => q.eq('ownerAuthUserId', alias.ownerAuthUserId)).unique()
     }
-    if (!profile?.isPublic || !profile.handle) return null
+    if (!profile?.isPublic || !profile.handle || profile.hiddenByModeration) return null
     const listings = await ctx.db.query('publicItineraryListings')
       .withIndex('by_ownerAuthUserId_and_visibility_and_status_and_updatedAt', (q) => q.eq('ownerAuthUserId', profile.ownerAuthUserId).eq('visibility', 'public').eq('status', 'published'))
       .order('desc').take(50)
@@ -188,7 +192,7 @@ export const getPublicListing = internalQuery({
       const alias = await ctx.db.query('profileHandleAliases').withIndex('by_handle', (q) => q.eq('handle', handle)).unique()
       if (alias) profile = await ctx.db.query('profiles').withIndex('by_ownerAuthUserId', (q) => q.eq('ownerAuthUserId', alias.ownerAuthUserId)).unique()
     }
-    if (!profile?.handle) return null
+    if (!profile?.handle || profile.hiddenByModeration) return null
     const listing = await ctx.db.query('publicItineraryListings').withIndex('by_slug', (q) => q.eq('slug', args.slug)).unique()
     if (!listing || listing.ownerAuthUserId !== profile.ownerAuthUserId || listing.status !== 'published') return null
     if (listing.visibility === 'public' && !profile.isPublic) return null
@@ -243,6 +247,7 @@ export const reportPublicListing = internalMutation({
         reason, detail: args.detail?.trim().slice(0, 1_000) || undefined,
         status: 'open', createdAt: Date.now(),
       })
+      await ctx.scheduler.runAfter(0, internal.operations.alertNewReport, { reason: 'See the report queue.', targetType: 'guide' })
     }
     return null
   },
@@ -400,6 +405,35 @@ export const resolveModerationReport = internalMutation({
       actor: 'moderation_api',
       createdAt: now,
     })
+    return null
+  },
+})
+
+/** Operator control for content without its own report type. */
+export const moderatePublicSurface = internalMutation({
+  args: {
+    target: v.union(v.literal('ask'), v.literal('profile')),
+    key: v.string(),
+    hidden: v.boolean(),
+  },
+  handler: async (ctx, { target, key, hidden }) => {
+    if (target === 'profile') {
+      const profile = await ctx.db.query('profiles')
+        .withIndex('by_handle', q => q.eq('handle', key.trim().replace(/^@/, '').toLowerCase())).unique()
+      if (!profile) throw new ConvexError('Profile not found.')
+      await ctx.db.patch(profile._id, { hiddenByModeration: hidden, updatedAt: Date.now() })
+      return null
+    }
+    const request = await ctx.db.query('askRequests').withIndex('by_slug', q => q.eq('slug', key)).unique()
+    if (!request) throw new ConvexError('Ask not found.')
+    const wasOpen = request.status === 'open'
+    // Restoring only lifts the block; the owner decides whether to reopen.
+    await ctx.db.patch(request._id, {
+      closedByModeration: hidden, status: 'closed', closedAt: request.closedAt ?? Date.now(),
+      inboxVersion: (request.inboxVersion ?? 0) + 1,
+    })
+    const journey = wasOpen ? await ctx.db.get(request.journeyId) : null
+    if (journey) await ctx.db.patch(journey._id, { openAskRequestCount: Math.max(0, journey.openAskRequestCount - 1), updatedAt: Date.now() })
     return null
   },
 })

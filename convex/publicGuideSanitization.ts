@@ -58,3 +58,36 @@ export function sanitizePublicGuideStops(stops: PublicGuideStopInput[]): Sanitiz
       }
     })
 }
+
+/**
+ * Map an app-encoded stop to exactly what publishing accepts. The iPhone app
+ * sends its own `id`, and tips suggested by name arrive as `unresolved`.
+ * Returns null when a required field is missing or has the wrong type.
+ */
+export function parsePublicGuideStops(value: unknown): PublicGuideStopInput[] | null {
+  if (!Array.isArray(value)) return null
+  const stops: PublicGuideStopInput[] = []
+  const text = (field: unknown) => typeof field === 'string' ? field : undefined
+  const number = (field: unknown) => typeof field === 'number' && Number.isFinite(field) ? field : undefined
+  for (const item of value) {
+    if (!item || typeof item !== 'object') return null
+    const row = item as Record<string, unknown>
+    const orderIndex = number(row.orderIndex)
+    const title = text(row.title)
+    const notes = text(row.notes)
+    if (orderIndex === undefined || title === undefined || notes === undefined) return null
+    const source = text(row.placeSource)?.toLowerCase()
+    const placeSource = source === 'google' || source === 'apple' || source === 'device' ? source : 'manual'
+    stops.push({
+      orderIndex, title, notes,
+      placeName: text(row.placeName), locality: text(row.locality),
+      latitude: number(row.latitude), longitude: number(row.longitude),
+      // Treat anything unclear as approximate, which removes coordinates.
+      isApproximateLocation: row.isApproximateLocation !== false,
+      placeSource,
+      placeProviderID: placeSource === 'google' ? text(row.placeProviderID) : undefined,
+      authorTitle: text(row.authorTitle),
+    })
+  }
+  return stops
+}

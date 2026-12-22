@@ -21,7 +21,7 @@ export function validatePrivatePathRouteInput(input: {
   const localPathID = input.localPathID.trim()
   const title = input.title.trim()
   if (!localPathID || localPathID.length > 80 || !title || title.length > 160) {
-    return 'That Path cannot be synced for routing.'
+    return 'That itinerary cannot be synced for routing.'
   }
   if (input.stops.length < 2 || input.stops.length > 25) {
     return 'Add 2–25 located stops before calculating a route.'
@@ -32,17 +32,17 @@ export function validatePrivatePathRouteInput(input: {
   for (const stop of input.stops) {
     const stopID = stop.localStopID.trim()
     if (!stopID || stopID.length > 80 || stopIDs.has(stopID) || orders.has(stop.orderIndex)) {
-      return 'That Path contains duplicate or invalid stops.'
+      return 'That itinerary contains duplicate or invalid stops.'
     }
     if (!Number.isInteger(stop.orderIndex) || stop.orderIndex < 0 || stop.orderIndex > 24) {
-      return 'That Path has an invalid stop order.'
+      return 'That itinerary has an invalid stop order.'
     }
     if (stop.place.provider === 'google') {
       const placeID = stop.place.providerPlaceID.trim()
       if (!placeID || placeID.length > 512) return 'Choose a Google place before calculating a route.'
     } else if (!Number.isFinite(stop.place.latitude) || !Number.isFinite(stop.place.longitude) ||
       stop.place.latitude < -90 || stop.place.latitude > 90 || stop.place.longitude < -180 || stop.place.longitude > 180) {
-      return 'That Path contains an invalid place location.'
+      return 'That itinerary contains an invalid place location.'
     }
     stopIDs.add(stopID)
     orders.add(stop.orderIndex)

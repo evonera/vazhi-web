@@ -6,7 +6,7 @@ const document = '<!doctype html><html><head><!-- vazhi:meta:start --><title>Def
 function environment(overrides: Partial<Env> = {}): Env {
   return {
     ASSETS: {
-      fetch: async (request) => new URL(request.url).pathname === '/index.html'
+      fetch: async (request) => new URL(request.url).pathname === '/'
         ? new Response(document, { headers: { 'content-type': 'text/html' } })
         : new Response('not found', { status: 404 }),
     },
@@ -82,6 +82,6 @@ describe('public campaign metadata', () => {
     }), environment())
 
     expect(upstream).not.toHaveBeenCalled()
-    await expect(response.text()).resolves.toContain('Default Vazhi')
+    expect(response.status).toBe(404)
   })
 })

@@ -1,9 +1,9 @@
 import { ConvexError, v } from 'convex/values'
 import { paginationOptsValidator } from 'convex/server'
-import { internalMutation, internalQuery, mutation, query } from './_generated/server'
+import { internalMutation, internalQuery, query } from './_generated/server'
 import type { MutationCtx, QueryCtx } from './_generated/server'
 import { internal } from './_generated/api'
-import { RateLimiter, HOUR } from '@convex-dev/rate-limiter'
+import { RateLimiter, DAY, HOUR } from '@convex-dev/rate-limiter'
 import { components } from './_generated/api'
 import { authComponent } from './betterAuth/auth'
 import type { GenericCtx } from '@convex-dev/better-auth/utils'
@@ -13,6 +13,9 @@ import { MAX_PATH_STOPS, hasPathStopCapacity, orderAcceptedRecommendations } fro
 import { durableRecommendationPlace } from '../src/lib/googlePlaceRetention'
 import { recommendationContentHash, sha256Hex, validClientSubmissionID } from '../src/lib/recommendationSubmission'
 import { accountDeletionRequested, accountMayAcceptWork } from './accountDeletion'
+import { requireAcceptableContent } from './contentFilter'
+import { reserveGoogleRequest } from './googleBudget'
+import { isTombstoned } from './journal'
 
 const category = v.union(
   v.literal('food'), v.literal('hidden_spot'), v.literal('stay'),
@@ -37,8 +40,13 @@ const rateLimiter = new RateLimiter(components.rateLimiter, {
     kind: 'token bucket',
     rate: 60,
     period: HOUR,
-    capacity: 12,
+    capacity: 20,
   },
+  // A link's own ceiling, so rotating addresses cannot turn one public Ask
+  // into an unlimited Google search box.
+  publicPlaceSearchPerAsk: { kind: 'token bucket', rate: 300, period: DAY, capacity: 100 },
+  ownerAskHourly: { kind: 'token bucket', rate: 10, period: HOUR, capacity: 10 },
+  ownerAskDaily: { kind: 'token bucket', rate: 30, period: DAY, capacity: 30 },
 })
 
 async function requireOwnerAuthUserId(ctx: GenericCtx<DataModel>) {
@@ -66,38 +74,19 @@ function slug() {
   return Array.from(bytes, (byte) => byte.toString(36).padStart(2, '0')).join('').slice(0, 24)
 }
 
-function isHTTPSURL(value: string) {
+/**
+ * Swift's URL decoder rejects an empty or padded string, and one bad value
+ * makes the owner's whole inbox undecodable. Store only the parsed form.
+ */
+export function normalizedReferenceURL(value: string | undefined) {
+  const trimmed = value?.trim()
+  if (!trimmed) return undefined
   try {
-    return new URL(value).protocol === 'https:'
-  } catch {
-    return false
-  }
+    const url = new URL(trimmed)
+    if (url.protocol === 'https:' && !url.username && !url.password && url.href.length <= 2_048) return url.href
+  } catch { /* rejected below */ }
+  throw new ConvexError('Reference links must use HTTPS.')
 }
-
-export const create = mutation({
-  args: { localJourneyID: v.string(), title: v.string(), destination: v.string(), prompt: v.string(), startsAt: v.optional(v.number()), endsAt: v.optional(v.number()) },
-  handler: async (ctx, args) => {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    if (!args.localJourneyID || !args.title.trim() || !args.destination.trim() || !args.prompt.trim()) throw new ConvexError('Add a title, destination, and question.')
-    if (args.destination.trim().length > 60 || args.prompt.trim().length > 180) throw new ConvexError('Keep the destination under 60 characters and question under 180.')
-    const existingJourney = await ctx.db.query('journeys').withIndex('by_ownerAuthUserId_and_localID', (q) => q.eq('ownerAuthUserId', ownerAuthUserId).eq('localID', args.localJourneyID)).unique()
-    const now = Date.now()
-    const journeyId = existingJourney?._id ?? await ctx.db.insert('journeys', { ownerAuthUserId, localID: args.localJourneyID, title: args.title, destination: args.destination, startsAt: args.startsAt, endsAt: args.endsAt, askRequestCount: 0, openAskRequestCount: 0, recommendationCount: 0, pendingRecommendationCount: 0, updatedAt: now })
-    if (existingJourney) await ctx.db.patch(existingJourney._id, { title: args.title, destination: args.destination, startsAt: args.startsAt, endsAt: args.endsAt, updatedAt: now })
-    const requestSlug = slug()
-    const requestId = await ctx.db.insert('askRequests', { ownerAuthUserId, journeyId, localJourneyID: args.localJourneyID, slug: requestSlug, prompt: args.prompt, destination: args.destination, journeyTitle: args.title, status: 'open', recommendationCount: 0, pendingRecommendationCount: 0, nextAcceptanceOrder: 0, createdAt: now })
-    await ctx.db.patch(journeyId, { askRequestCount: (existingJourney?.askRequestCount ?? 0) + 1, openAskRequestCount: (existingJourney?.openAskRequestCount ?? 0) + 1, updatedAt: now })
-    return { id: requestId, slug: requestSlug, status: 'open' as const }
-  },
-})
-
-export const listMine = query({
-  args: {},
-  handler: async (ctx) => {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    return ctx.db.query('askRequests').withIndex('by_ownerAuthUserId_and_createdAt', (q) => q.eq('ownerAuthUserId', ownerAuthUserId)).order('desc').take(50)
-  },
-})
 
 // Bounded live invalidation projection; private recommendation text is fetched
 // through the existing owner repository (including transient Places hydration).
@@ -111,120 +100,11 @@ export const inboxRevision = query({
   },
 })
 
-/// A compact live projection for a Journey header/inbox badge. The query is
-/// owner-scoped so it is safe to subscribe to from the authenticated native
-/// client without exposing recommendation contents or contributor identity.
-export const askStatsForJourney = query({
-  args: { localJourneyID: v.string() },
-  handler: async (ctx, args) => {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const journey = await ctx.db.query('journeys')
-      .withIndex('by_ownerAuthUserId_and_localID', (q) => q
-        .eq('ownerAuthUserId', ownerAuthUserId).eq('localID', args.localJourneyID))
-      .unique()
-    if (!journey) return { openRequestCount: 0, recommendationCount: 0, pendingCount: 0 }
-    return {
-      openRequestCount: journey.openAskRequestCount,
-      recommendationCount: journey.recommendationCount,
-      pendingCount: journey.pendingRecommendationCount,
-    }
-  },
-})
-
-export const setStatus = mutation({
-  args: { requestId: v.id('askRequests'), status: v.union(v.literal('open'), v.literal('closed')) },
-  handler: async (ctx, args) => {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const request = await ctx.db.get(args.requestId)
-    if (!request || request.ownerAuthUserId !== ownerAuthUserId) throw new ConvexError('Request not found.')
-    await ctx.db.patch(request._id, { status: args.status, closedAt: args.status === 'closed' ? Date.now() : undefined, inboxVersion: (request.inboxVersion ?? 0) + 1 })
-    if (request.status !== args.status) {
-      const journey = await ctx.db.get(request.journeyId)
-      if (journey) await ctx.db.patch(journey._id, {
-        openAskRequestCount: Math.max(0, journey.openAskRequestCount + (args.status === 'open' ? 1 : -1)),
-        updatedAt: Date.now(),
-      })
-    }
-    return null
-  },
-})
-
-export const listRecommendations = query({
-  args: { requestId: v.id('askRequests') },
-  handler: async (ctx, args) => {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const request = await ctx.db.get(args.requestId)
-    if (!request || request.ownerAuthUserId !== ownerAuthUserId) throw new ConvexError('Request not found.')
-    return visibleRecommendations(ctx, ownerAuthUserId, request._id)
-  },
-})
-
-export const setRecommendationStatus = mutation({
-  args: { recommendationId: v.id('recommendations'), status: v.union(v.literal('accepted'), v.literal('ignored')) },
-  handler: async (ctx, args) => {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const recommendation = await ctx.db.get(args.recommendationId)
-    if (!recommendation) throw new ConvexError('Recommendation not found.')
-    const request = await ctx.db.get(recommendation.askRequestId)
-    if (!request || request.ownerAuthUserId !== ownerAuthUserId) throw new ConvexError('Recommendation not found.')
-    let acceptedOrder = recommendation.acceptanceOrder
-    if (args.status === 'accepted' && recommendation.status !== 'accepted') {
-      const accepted = await ctx.db.query('recommendations')
-        .withIndex('by_askRequestId_and_status_and_submittedAt', (q) => q.eq('askRequestId', request._id).eq('status', 'accepted'))
-        .take(MAX_PATH_STOPS)
-      if (!hasPathStopCapacity(accepted.length)) {
-        throw new ConvexError(`Paths support up to ${MAX_PATH_STOPS} accepted places. Ignore an accepted place before accepting another.`)
-      }
-      const acceptedInOrder = orderAcceptedRecommendations(accepted)
-      for (const [order, row] of acceptedInOrder.entries()) {
-        await ctx.db.patch(row._id, { acceptanceOrder: order })
-      }
-      acceptedOrder = Math.max(request.nextAcceptanceOrder ?? 0, acceptedInOrder.length)
-      await ctx.db.patch(request._id, { nextAcceptanceOrder: acceptedOrder + 1 })
-    }
-    await ctx.db.patch(recommendation._id, {
-      status: args.status,
-      acceptedAt: args.status === 'accepted' && recommendation.status !== 'accepted' ? Date.now() : recommendation.acceptedAt,
-      acceptanceOrder: acceptedOrder,
-    })
-    await ctx.db.patch(request._id, { inboxVersion: (request.inboxVersion ?? 0) + 1 })
-    if (recommendation.status === 'pending') {
-      const journey = await ctx.db.get(request.journeyId)
-      await ctx.db.patch(request._id, { pendingRecommendationCount: Math.max(0, request.pendingRecommendationCount - 1) })
-      if (journey) await ctx.db.patch(journey._id, { pendingRecommendationCount: Math.max(0, journey.pendingRecommendationCount - 1), updatedAt: Date.now() })
-    }
-    return acceptedOrder ?? null
-  },
-})
-
-export const createPathFromAccepted = mutation({
-  args: { requestId: v.id('askRequests'), title: v.string() },
-  handler: async (ctx, args) => {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const request = await ctx.db.get(args.requestId)
-    if (!request || request.ownerAuthUserId !== ownerAuthUserId) throw new ConvexError('Request not found.')
-    const acceptedRows = await ctx.db.query('recommendations')
-      .withIndex('by_askRequestId_and_status_and_submittedAt', (q) => q.eq('askRequestId', request._id).eq('status', 'accepted'))
-      .order('asc')
-      .take(MAX_PATH_STOPS + 1)
-    if (acceptedRows.length > MAX_PATH_STOPS) {
-      throw new ConvexError(`Paths support up to ${MAX_PATH_STOPS} accepted places. Ignore an accepted place before creating a Path.`)
-    }
-    const accepted = orderAcceptedRecommendations(acceptedRows)
-    if (accepted.length === 0) throw new ConvexError('Accept at least one recommendation first.')
-    const pathId = await ctx.db.insert('paths', { ownerAuthUserId, journeyId: request.journeyId, title: args.title, status: 'draft', createdAt: Date.now() })
-    for (const [orderIndex, recommendation] of accepted.entries()) {
-      await ctx.db.insert('pathStops', { pathId, recommendationId: recommendation._id, orderIndex, category: recommendation.category, place: recommendation.place, notes: recommendation.note })
-    }
-    return pathId
-  },
-})
-
 export const getPublicBySlug = internalQuery({
   args: { slug: v.string() },
   handler: async (ctx, args) => {
     const request = await ctx.db.query('askRequests').withIndex('by_slug', (q) => q.eq('slug', args.slug)).unique()
-    if (!request) return null
+    if (!request || request.closedByModeration) return null
     return toPublicAskRequest(request)
   },
 })
@@ -264,7 +144,9 @@ export const submitPublic = internalMutation({
     if (args.contributorName && args.contributorName.length > 40) throw new ConvexError('Name is too long.')
     if (args.contributorHandle && args.contributorHandle.length > 50) throw new ConvexError('Handle is too long.')
     if (!args.place.name.trim() || args.note.trim().length === 0 || args.note.length > 500) throw new ConvexError('Add a place and a short recommendation.')
-    if (args.referenceURL && !isHTTPSURL(args.referenceURL)) throw new ConvexError('Reference links must use HTTPS.')
+    const referenceURL = normalizedReferenceURL(args.referenceURL)
+    requireAcceptableContent(args.note, args.place.name, args.place.address,
+      ...(args.anonymous ? [] : [args.contributorName, args.contributorHandle]))
     if (args.place.provider === 'unresolved') {
       if (args.place.latitude !== undefined || args.place.longitude !== undefined || args.place.providerPlaceID !== undefined) throw new ConvexError('Resolve this suggestion before attaching a map location.')
     } else if (!Number.isFinite(args.place.latitude) || !Number.isFinite(args.place.longitude) || Math.abs(args.place.latitude ?? 100) > 90 || Math.abs(args.place.longitude ?? 200) > 180) throw new ConvexError('Choose a valid map location.')
@@ -281,7 +163,7 @@ export const submitPublic = internalMutation({
       if (blocked) return null
     }
     const durablePlace = durableRecommendationPlace(args.place)
-    await ctx.db.insert('recommendations', { askRequestId: request._id, contributorKeyHash, anonymous: args.anonymous, contributorName: args.anonymous ? undefined : args.contributorName?.trim(), contributorHandle: args.anonymous ? undefined : args.contributorHandle?.trim(), category: args.category, place: durablePlace, note: args.note.trim(), referenceURL: args.referenceURL, status: 'pending', submittedAt: Date.now() })
+    await ctx.db.insert('recommendations', { askRequestId: request._id, contributorKeyHash, anonymous: args.anonymous, contributorName: args.anonymous ? undefined : args.contributorName?.trim(), contributorHandle: args.anonymous ? undefined : args.contributorHandle?.trim(), category: args.category, place: durablePlace, note: args.note.trim(), referenceURL, status: 'pending', submittedAt: Date.now() })
     if (submissionIDHash && contentHash) await ctx.db.insert('recommendationSubmissions', {
       ownerAuthUserId: request.ownerAuthUserId, askRequestId: request._id,
       submissionIDHash, contentHash, createdAt: Date.now(),
@@ -352,6 +234,9 @@ export const preparePublicPlaceSearch = internalMutation({
       key: `${request._id}:${args.rateLimitKey}`,
     })
     if (!ok) throw new ConvexError('Please try again later.')
+    const perAsk = await rateLimiter.limit(ctx, 'publicPlaceSearchPerAsk', { key: String(request._id) })
+    if (!perAsk.ok) throw new ConvexError('Please try again later.')
+    await reserveGoogleRequest(ctx, 'places')
     return { destination: request.destination }
   },
 })
@@ -368,6 +253,11 @@ export const createForOwner = internalMutation({
     if (!await accountMayAcceptWork(ctx, args.ownerAuthUserId)) throw new ConvexError('This account is no longer available.')
     if (!args.localJourneyID || !args.title.trim() || !args.destination.trim() || !args.prompt.trim()) throw new ConvexError('Add a title, destination, and question.')
     if (args.destination.trim().length > 60 || args.prompt.trim().length > 180) throw new ConvexError('Keep the destination under 60 characters and question under 180.')
+    requireAcceptableContent(args.destination, args.prompt)
+    if (await isTombstoned(ctx, args.ownerAuthUserId, 'journey', args.localJourneyID)) throw new ConvexError('This Journey was deleted on another device.')
+    const hourly = await rateLimiter.limit(ctx, 'ownerAskHourly', { key: args.ownerAuthUserId })
+    const daily = await rateLimiter.limit(ctx, 'ownerAskDaily', { key: args.ownerAuthUserId })
+    if (!hourly.ok || !daily.ok) throw new ConvexError('You’ve created a lot of questions recently. Please try again later.')
     const existingJourney = await ctx.db.query('journeys').withIndex('by_ownerAuthUserId_and_localID', (q) => q.eq('ownerAuthUserId', args.ownerAuthUserId).eq('localID', args.localJourneyID)).unique()
     const now = Date.now()
     const journeyId = existingJourney?._id ?? await ctx.db.insert('journeys', { ownerAuthUserId: args.ownerAuthUserId, localID: args.localJourneyID, title: args.title, destination: args.destination, startsAt: args.startsAt, endsAt: args.endsAt, askRequestCount: 0, openAskRequestCount: 0, recommendationCount: 0, pendingRecommendationCount: 0, updatedAt: now })
@@ -450,6 +340,7 @@ export const reportRecommendationForOwner = internalMutation({
       status: 'open',
       createdAt: Date.now(),
     })
+    if (!existing) await ctx.scheduler.runAfter(0, internal.operations.alertNewReport, { reason: args.reason, targetType: 'recommendation' })
     await hideRecommendationForOwner(ctx, recommendation, request)
     return null
   },
@@ -512,7 +403,7 @@ export const setRecommendationStatusForOwner = internalMutation({
         .withIndex('by_askRequestId_and_status_and_submittedAt', (q) => q.eq('askRequestId', request._id).eq('status', 'accepted'))
         .take(MAX_PATH_STOPS)
       if (!hasPathStopCapacity(accepted.length)) {
-        throw new ConvexError(`Paths support up to ${MAX_PATH_STOPS} accepted places. Ignore an accepted place before accepting another.`)
+        throw new ConvexError(`Itineraries support up to ${MAX_PATH_STOPS} accepted places. Ignore an accepted place before accepting another.`)
       }
       const acceptedInOrder = orderAcceptedRecommendations(accepted)
       for (const [order, row] of acceptedInOrder.entries()) {
@@ -565,6 +456,7 @@ export const setRequestStatusForOwner = internalMutation({
   handler: async (ctx, args) => {
     const request = await ctx.db.get(args.requestId)
     if (!request || request.ownerAuthUserId !== args.ownerAuthUserId) throw new ConvexError('Request not found.')
+    if (request.closedByModeration && args.status === 'open') throw new ConvexError('This link was closed after a report. Contact Vazhi support for review.')
     await ctx.db.patch(request._id, { status: args.status, closedAt: args.status === 'closed' ? Date.now() : undefined, inboxVersion: (request.inboxVersion ?? 0) + 1 })
     if (request.status !== args.status) {
       const journey = await ctx.db.get(request.journeyId)

@@ -99,21 +99,41 @@ export function OwnerSignInPage() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Try signing in again.') }
     finally { setFinishing(false) }
   }
-  return <main className="route-page route-page--centered owner-auth"><a className="wordmark" href="/">vazhi.</a><p className="eyebrow">Your private travel space</p><h1>{mode === 'up' ? 'Make room for your next adventure.' : mode === 'forgot' || mode === 'reset' ? 'Reset your password.' : 'Welcome back.'}</h1><p>Capture locally without an account. Sign in to sync, share links, and receive your people’s recommendations.</p>
-    {session.data && native ? <section className="owner-auth__native"><p>Signed in as {session.data.user.email}.</p><button className="button" disabled={pending} onClick={() => void finishNative()}>{finishing ? 'Connecting to Vazhi…' : 'Continue to Vazhi'}</button><button className="text-link" disabled={pending} onClick={() => signOut.mutateAsync({}).then(() => window.location.reload()).catch(() => setError('Could not sign out. Try again.'))}>Use another account</button></section> : <>
-      {capabilities === null ? <p role="status">Checking sign-in options…</p> : <>
-        {capabilities.email && <><form onSubmit={submit} className="owner-auth__form"><fieldset disabled={pending}><legend>Email {mode === 'up' ? 'sign-up' : mode === 'forgot' || mode === 'reset' ? 'password reset' : 'sign-in'}</legend>
-          {mode === 'up' && <label>Your name<input name="name" required maxLength={80} autoComplete="name" /></label>}
-          {mode !== 'reset' && <label>Email<input type="email" name="email" required maxLength={254} autoComplete="email" /></label>}
-          {mode !== 'forgot' && <label>Password<input type="password" name="password" required minLength={mode === 'in' ? undefined : 12} maxLength={128} autoComplete={mode === 'in' ? 'current-password' : 'new-password'} /></label>}
-          <button className="button" disabled={pending}>{pending ? 'Please wait…' : mode === 'up' ? 'Create account' : mode === 'forgot' ? 'Send reset email' : mode === 'reset' ? 'Set new password' : 'Sign in with email'}</button></fieldset>
-        </form>
-        <div className="owner-auth__links"><button className="text-link" disabled={pending} onClick={() => { setMode(mode === 'up' ? 'in' : 'up'); setError(''); setMessage('') }}>{mode === 'up' ? 'Already have an account?' : 'Create an account'}</button><button className="text-link" disabled={pending} onClick={() => { setMode('forgot'); setError(''); setMessage('') }}>Forgot password?</button></div></>}
-        <div className="owner-auth__providers">{providers.filter(provider => capabilities[provider]).map(provider => <button key={provider} className="button" disabled={pending} onClick={() => { setError(''); social.mutateAsync({ provider, callbackURL, errorCallbackURL: callbackURL }).catch(reason => setError(reason instanceof Error ? reason.message : 'Could not sign in.')) }}>Continue with {names[provider]}</button>)}</div>
-        {!failed && !Object.values(capabilities).some(Boolean) && <p role="status">Sign-in is temporarily unavailable. Try again later; your local journal is unaffected.</p>}
+  return <main className="route-page route-page--centered owner-auth">
+    <div className="owner-auth-card">
+      <a className="wordmark" href="/">vazhi<span aria-hidden="true">.</span></a>
+      {native && !session.data && <div className="destination-badge native-auth-tag">Vazhi for iPhone · Sign in</div>}
+      <h1>{mode === 'up' ? 'Make room for your next adventure.' : mode === 'forgot' || mode === 'reset' ? 'Reset your password.' : 'Welcome back.'}</h1>
+      <p className="owner-auth-desc">{native ? 'Sign in to connect your iPhone app, sync your travel journal, and manage recommendations.' : 'Capture locally without an account. Sign in to sync, share links, and receive your people’s recommendations.'}</p>
+      {session.data && native ? <section className="owner-auth__native">
+        <div className="native-connected-badge">
+          <span className="native-connected-dot" aria-hidden="true" />
+          <span>Signed in on the web</span>
+        </div>
+        <h2>One more step</h2>
+        <p className="native-account-chip">Signed in as <strong>{session.data.user.email}</strong></p>
+        <p className="native-hint">Return to the app to finish connecting this iPhone to your account.</p>
+        <button className="button button--submit" disabled={pending} onClick={() => void finishNative()}>{finishing ? 'Connecting to Vazhi…' : 'Continue to Vazhi'}</button>
+        <p className="fine-print native-fallback-note">Not switching back? Tap the button again.</p>
+        <button className="text-link" disabled={pending} onClick={() => signOut.mutateAsync({}).then(() => window.location.reload()).catch(() => setError('Could not sign out. Try again.'))}>Use another account</button>
+      </section> : <>
+        {capabilities === null ? <p role="status">Checking sign-in options…</p> : <>
+          {capabilities.email && <><form onSubmit={submit} className="owner-auth__form"><fieldset disabled={pending}><legend>Email {mode === 'up' ? 'sign-up' : mode === 'forgot' || mode === 'reset' ? 'password reset' : 'sign-in'}</legend>
+            {mode === 'up' && <label>Your name<input name="name" required maxLength={80} autoComplete="name" /></label>}
+            {mode !== 'reset' && <label>Email<input type="email" name="email" required maxLength={254} autoComplete="email" /></label>}
+            {mode !== 'forgot' && <label>Password<input type="password" name="password" required minLength={mode === 'in' ? undefined : 12} maxLength={128} autoComplete={mode === 'in' ? 'current-password' : 'new-password'} /></label>}
+            <button className="button button--submit" disabled={pending}>{pending ? 'Please wait…' : mode === 'up' ? 'Create account' : mode === 'forgot' ? 'Send reset email' : mode === 'reset' ? 'Set new password' : 'Sign in with email'}</button></fieldset>
+          </form>
+          <div className="owner-auth__links"><button className="text-link" disabled={pending} onClick={() => { setMode(mode === 'up' ? 'in' : 'up'); setError(''); setMessage('') }}>{mode === 'up' ? 'Already have an account?' : 'Create an account'}</button><button className="text-link" disabled={pending} onClick={() => { setMode('forgot'); setError(''); setMessage('') }}>Forgot password?</button></div></>}
+          <div className="owner-auth__providers">{providers.filter(provider => capabilities[provider]).map(provider => <button key={provider} className="button" disabled={pending} onClick={() => { setError(''); social.mutateAsync({ provider, callbackURL, errorCallbackURL: callbackURL }).catch(reason => setError(reason instanceof Error ? reason.message : 'Could not sign in.')) }}>Continue with {names[provider]}</button>)}</div>
+          {!failed && !Object.values(capabilities).some(Boolean) && <p role="status">Sign-in is temporarily unavailable. Try again later; your local journal is unaffected.</p>}
+        </>}
       </>}
-    </>}
-    {failed && <p role="alert">Sign-in service is unavailable. Your local journal is unaffected.</p>}{message && <p role="status">{message}</p>}{error && <p className="form-error" role="alert">{error}</p>}<p className="fine-print">Audience members never need an account. By continuing, you agree to our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+      {failed && <p role="alert">Sign-in service is unavailable. Your local journal is unaffected.</p>}
+      {message && <p role="status">{message}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <p className="fine-print">Audience members never need an account. By continuing, you agree to our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+    </div>
   </main>
 }
 

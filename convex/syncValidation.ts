@@ -21,13 +21,21 @@ export type MomentPlaceFields = {
 
 /** Keep Google Place IDs and provenance; Google response fields are transient. */
 export function durableMomentPlaceFields(moment: MomentPlaceFields): MomentPlaceFields {
-  if (moment.placeSource?.toLowerCase() === 'google') {
-    return {
-      placeSource: moment.placeSource,
-      placeProviderID: moment.placeProviderID,
-    }
+  // Name every field: spreading the caller's Moment leaked `id` and `journeyId`
+  // into the row, which the schema rejects. Undefined keys are deliberate, so
+  // patching a row clears a place the owner has since removed or replaced.
+  const isGoogle = moment.placeSource?.toLowerCase() === 'google'
+  return {
+    placeSource: moment.placeSource,
+    placeProviderID: moment.placeProviderID,
+    latitude: isGoogle ? undefined : moment.latitude,
+    longitude: isGoogle ? undefined : moment.longitude,
+    placeName: isGoogle ? undefined : moment.placeName,
+    locality: isGoogle ? undefined : moment.locality,
+    country: isGoogle ? undefined : moment.country,
+    formattedAddress: isGoogle ? undefined : moment.formattedAddress,
+    placePrimaryType: isGoogle ? undefined : moment.placePrimaryType,
   }
-  return { ...moment }
 }
 
 /** Validate all cross-record constraints before the Convex mutation writes. */
@@ -54,7 +62,9 @@ export function getOutboxJobValidationError(item: SyncJobForValidation): string 
 /**
  * Compare source versions, not server arrival time: retries and concurrent
  * devices can deliver an older snapshot after a newer one. The outbox creation
- * time breaks ties when the source's Date precision is the same.
+ * time breaks ties when the source's Date precision is the same. An exact tie
+ * applies: replays are already removed by job ID, and older apps send dates in
+ * whole seconds, so discarding a tie would silently lose a quick second edit.
  */
 export function isSnapshotNewer(
   incomingUpdatedAt: string,
@@ -71,5 +81,5 @@ export function isSnapshotNewer(
   if (incomingVersion !== currentVersion) return incomingVersion > currentVersion
 
   const currentJobVersion = currentJobCreatedAt ? Date.parse(currentJobCreatedAt) : Number.NaN
-  return !Number.isFinite(currentJobVersion) || incomingJobVersion > currentJobVersion
+  return !Number.isFinite(currentJobVersion) || incomingJobVersion >= currentJobVersion
 }
