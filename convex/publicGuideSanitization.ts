@@ -77,7 +77,9 @@ export function parsePublicGuideStops(value: unknown): PublicGuideStopInput[] | 
     const notes = text(row.notes)
     if (orderIndex === undefined || title === undefined || notes === undefined) return null
     const source = text(row.placeSource)?.toLowerCase()
-    const placeSource = source === 'google' || source === 'apple' || source === 'device' ? source : 'manual'
+    // Guessing a source could publish Google's names and coordinates as ours.
+    if (source !== 'google' && source !== 'apple' && source !== 'device' && source !== 'manual' && source !== 'unresolved') return null
+    const placeSource = source === 'unresolved' ? 'manual' : source
     stops.push({
       orderIndex, title, notes,
       placeName: text(row.placeName), locality: text(row.locality),

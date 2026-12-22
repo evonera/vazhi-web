@@ -55,7 +55,7 @@ export const publishForOwner = internalMutation({
     if (!profile?.handle) throw new ConvexError('Claim a profile handle before publishing a guide.')
     if (args.visibility === 'public' && !profile.isPublic) throw new ConvexError('Turn on your public profile before publishing a public guide.')
     if (profile.hiddenByModeration) throw new ConvexError('Your public profile was hidden after a report. Contact Vazhi support for review.')
-    requireAcceptableContent(args.title, args.destination, args.subtitle,
+    requireAcceptableContent(args.title, args.destination, args.subtitle, args.disclaimer,
       ...args.stops.flatMap(item => [item.title, item.notes, item.authorTitle, item.placeName, item.locality]))
     const now = Date.now()
     const existing = await ctx.db.query('publicItineraryListings')

@@ -1,6 +1,7 @@
 import { ConvexError, v } from 'convex/values'
 import { paginationOptsValidator } from 'convex/server'
 import { internalAction, internalMutation, internalQuery, mutation } from './_generated/server'
+import { providerFailure } from './operations'
 import { authComponent } from './betterAuth/auth'
 import type { GenericCtx } from '@convex-dev/better-auth/utils'
 import type { DataModel } from './_generated/dataModel'
@@ -248,7 +249,7 @@ export const compute = internalAction({
     if (args.stops.length < 2) throw new ConvexError('Choose at least two stops to calculate a route.')
     if (args.stops.length > 25) throw new ConvexError('An itinerary can route up to 25 stops at once.')
     const apiKey = process.env.GOOGLE_ROUTES_API_KEY
-    if (!apiKey) throw new ConvexError('Routing is not configured.')
+    if (!apiKey) throw providerFailure('Routing is not configured.')
     const toWaypoint = (point: { placeId: string } | { latitude: number; longitude: number }) =>
       'placeId' in point ? { placeId: point.placeId }
         : { location: { latLng: { latitude: point.latitude, longitude: point.longitude } } }
@@ -265,7 +266,7 @@ export const compute = internalAction({
         travelMode: args.travelMode, computeAlternativeRoutes: false, polylineQuality: 'OVERVIEW',
       }),
     })
-    if (!response.ok) throw new ConvexError('Routing is temporarily unavailable.')
+    if (!response.ok) throw providerFailure('Routing is temporarily unavailable.')
     const body: unknown = await response.json().catch(() => null)
     const route = parseGoogleRouteResponse(body, args.stops.length - 1)
     if (!route) throw new ConvexError('Routing returned an incomplete route.')

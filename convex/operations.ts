@@ -8,7 +8,17 @@ const HOUR_MS = 3_600_000
 
 /** Only messages we wrote for people are ever returned to a client. */
 export function expectedMessage(error: unknown): string | null {
-  return error instanceof ConvexError && typeof error.data === 'string' ? error.data : null
+  if (!(error instanceof ConvexError)) return null
+  return typeof error.data === 'string' ? error.data : providerMessage(error)
+}
+
+/** A service we depend on failed. People see `message`; operators are alerted. */
+export function providerFailure(message: string) {
+  return new ConvexError({ kind: 'provider_failure', message })
+}
+
+function providerMessage(error: ConvexError<any>): string | null {
+  return error.data?.kind === 'provider_failure' && typeof error.data.message === 'string' ? error.data.message : null
 }
 
 /**
@@ -17,7 +27,7 @@ export function expectedMessage(error: unknown): string | null {
  * value, which can be private journal content.
  */
 export async function reportFailure(ctx: Pick<ActionCtx, 'runMutation'>, code: string, error: unknown) {
-  if (error instanceof ConvexError) return
+  if (error instanceof ConvexError && providerMessage(error) === null) return
   console.error(JSON.stringify({ event: 'operation_failed', code, kind: error instanceof Error ? error.name : 'unknown' }))
   try { await ctx.runMutation(internal.operations.recordFailure, { code }) } catch { /* the log line remains */ }
 }

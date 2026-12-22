@@ -138,7 +138,7 @@ async function ownerRoute(
   catch (error) {
     if (error instanceof RequestError) return privateJson({ message: error.message }, error.status)
     const message = expectedMessage(error)
-    if (!message) await reportFailure(ctx, code, error)
+    await reportFailure(ctx, code, error)
     return privateJson({ message: message ?? fallback }, rejectedStatus)
   }
 }

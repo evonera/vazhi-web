@@ -88,7 +88,8 @@ export const pushOutboxBatch = mutation({
       if (shouldApplyJourney) {
         const journeyRecord = {
           ownerAuthUserId, localJourneyId: journeySnapshot.id, title: journeySnapshot.title,
-          ...(journeySnapshot.destinationText === undefined ? {} : { destinationText: journeySnapshot.destinationText }),
+          // Apps leave out an empty destination, so missing means cleared.
+          destinationText: journeySnapshot.destinationText,
           summaryText: journeySnapshot.summaryText, createdAt: journeySnapshot.createdAt,
           updatedAt: journeySnapshot.updatedAt, lastSyncJobCreatedAt: item.createdAt,
         }

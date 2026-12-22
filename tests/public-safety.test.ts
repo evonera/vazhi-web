@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { convexTest } from 'convex-test'
+import { ConvexError } from 'convex/values'
 import betterAuth from '@convex-dev/better-auth/test'
 import rateLimiter from '@convex-dev/rate-limiter/test'
 import schema from '../convex/schema'
@@ -7,6 +8,8 @@ import { components, internal } from '../convex/_generated/api'
 import { containsBlockedContent } from '../convex/contentFilter'
 import { normalizedReferenceURL } from '../convex/requests'
 import { mayEmail } from '../convex/betterAuth/auth'
+import { expectedMessage, reportFailure } from '../convex/operations'
+import { reportReasons } from '../src/lib/contracts'
 import { trustedClientAddress, trustedClientHeader, withTrustedClient } from '../convex/authClient'
 import { edgeIngressSignature } from '../src/lib/edgeIngressSignature'
 import { clientNetwork } from '../src/lib/publicIngress'
@@ -135,4 +138,50 @@ test('one address cannot be flooded with sign-in emails', async () => {
   for (let n = 0; n < 7; n += 1) results.push(await t.action(ctx => mayEmail(ctx as never, n % 2 ? 'Victim@Example.test' : 'victim@example.test')))
   expect(results).toEqual([true, true, true, true, true, false, false])
   expect(await t.action(ctx => mayEmail(ctx as never, 'other@example.test'))).toBe(true)
+})
+
+test('one client cannot use up the email total, and sign-ups cannot block password resets', async () => {
+  const { t } = await setup()
+  const send = (n: number, purpose: 'verify' | 'reset', client: string) => t.action(ctx => mayEmail(ctx as never, `p${purpose}${n}@example.test`, purpose, client))
+  for (let n = 0; n < 20; n += 1) expect(await send(n, 'verify', 'a')).toBe(true)
+  expect(await send(20, 'verify', 'a')).toBe(false)
+  expect(await send(20, 'verify', 'b')).toBe(true)
+  for (let n = 21; n < 100; n += 1) await send(n, 'verify', `c${n}`)
+  expect(await send(100, 'verify', 'd')).toBe(false)
+  expect(await send(100, 'reset', 'd')).toBe(true)
+  expect(await t.run(ctx => ctx.db.query('operationalFailures').collect())).toMatchObject([{ code: 'auth_email_ceiling_verify', count: 1 }])
+})
+
+test('a provider outage alerts the operator, but a rejected request does not', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.stubEnv('GOOGLE_PLACES_API_KEY', 'expired'); vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 403 })))
+  const { t } = await setup()
+  await t.action(async ctx => {
+    try { await ctx.runAction(internal.places.search, { query: 'cafe', destination: '' }) } catch (error) {
+      expect(expectedMessage(error)).toBe('Place search is temporarily unavailable.')
+      await reportFailure(ctx, 'place_search', error)
+    }
+    await reportFailure(ctx, 'place_search', new ConvexError('Place search input is too long.'))
+  })
+  expect(await t.run(ctx => ctx.db.query('operationalFailures').collect())).toMatchObject([{ code: 'place_search', count: 1 }])
+  vi.unstubAllGlobals()
+})
+
+test('reel place searches stop at the shared Google budget', async () => {
+  vi.stubEnv('GOOGLE_PLACES_DAILY_LIMIT', '3')
+  const { t } = await setup()
+  expect(await t.mutation(internal.imports.reservePlaceSearches, { count: 2 })).toBe(2)
+  expect(await t.mutation(internal.imports.reservePlaceSearches, { count: 5 })).toBe(1)
+})
+
+test('every report reason on the website is one the server accepts', async () => {
+  const { t, owner, ask, tip } = await setup()
+  const { slug } = await ask()
+  for (const reason of reportReasons) {
+    await tip(slug)
+    const [row] = await t.run(ctx => ctx.db.query('recommendations').order('desc').take(1))
+    await t.mutation(internal.requests.reportRecommendationForOwner, { ownerAuthUserId: owner, recommendationId: row._id, reason })
+  }
+  expect(await t.run(ctx => ctx.db.query('reports').collect())).toHaveLength(reportReasons.length)
+  await t.finishAllScheduledFunctions(vi.runAllTimers)
 })

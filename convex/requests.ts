@@ -253,7 +253,7 @@ export const createForOwner = internalMutation({
     if (!await accountMayAcceptWork(ctx, args.ownerAuthUserId)) throw new ConvexError('This account is no longer available.')
     if (!args.localJourneyID || !args.title.trim() || !args.destination.trim() || !args.prompt.trim()) throw new ConvexError('Add a title, destination, and question.')
     if (args.destination.trim().length > 60 || args.prompt.trim().length > 180) throw new ConvexError('Keep the destination under 60 characters and question under 180.')
-    requireAcceptableContent(args.destination, args.prompt)
+    requireAcceptableContent(args.title, args.destination, args.prompt)
     if (await isTombstoned(ctx, args.ownerAuthUserId, 'journey', args.localJourneyID)) throw new ConvexError('This Journey was deleted on another device.')
     const hourly = await rateLimiter.limit(ctx, 'ownerAskHourly', { key: args.ownerAuthUserId })
     const daily = await rateLimiter.limit(ctx, 'ownerAskDaily', { key: args.ownerAuthUserId })
@@ -457,6 +457,12 @@ export const setRequestStatusForOwner = internalMutation({
     const request = await ctx.db.get(args.requestId)
     if (!request || request.ownerAuthUserId !== args.ownerAuthUserId) throw new ConvexError('Request not found.')
     if (request.closedByModeration && args.status === 'open') throw new ConvexError('This link was closed after a report. Contact Vazhi support for review.')
+    if (args.status === 'open') {
+      const localJourneyID = request.localJourneyID ?? (await ctx.db.get(request.journeyId))?.localID
+      if (localJourneyID && await isTombstoned(ctx, args.ownerAuthUserId, 'journey', localJourneyID)) {
+        throw new ConvexError('This Journey was deleted, so its link cannot be reopened.')
+      }
+    }
     await ctx.db.patch(request._id, { status: args.status, closedAt: args.status === 'closed' ? Date.now() : undefined, inboxVersion: (request.inboxVersion ?? 0) + 1 })
     if (request.status !== args.status) {
       const journey = await ctx.db.get(request.journeyId)

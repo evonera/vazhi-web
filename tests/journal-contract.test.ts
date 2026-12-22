@@ -68,6 +68,15 @@ test('removing a place clears it, and an older app does not erase the time zone'
   expect(row.capturedTimeZone).toBe(placed.moment.capturedTimeZone)
 })
 
+test('clearing a Journey’s destination clears its backup', async () => {
+  const { t, signUp } = await setup()
+  const { client } = await signUp('a@example.test')
+  const job = again(jobFor(() => true), copy => { copy.journey.destinationText = 'Kyoto' })
+  await client.mutation(api.sync.pushOutboxBatch, { jobs: [job] })
+  await client.mutation(api.sync.pushOutboxBatch, { jobs: [again(job, copy => { delete copy.journey.destinationText })] })
+  expect((await t.run(ctx => ctx.db.query('syncedJourneys').collect()))[0].destinationText).toBeUndefined()
+})
+
 test('a deletion is final, reported, and private to its owner', async () => {
   const { t, signUp } = await setup()
   const first = await signUp('a@example.test')
@@ -100,7 +109,11 @@ test('deleting a Journey removes its Moments, closes its Ask, and blocks late up
   await t.mutation(internal.journal.deleteForOwner, { ownerAuthUserId: owner, deletions: [{ kind: 'journey', id: job.journey.id, journeyID: job.journey.id }] })
   await t.finishAllScheduledFunctions(vi.runAllTimers)
   expect(await t.run(ctx => ctx.db.query('syncedMoments').collect())).toHaveLength(0)
-  expect((await t.run(ctx => ctx.db.query('askRequests').collect()))[0].status).toBe('closed')
+  const [request] = await t.run(ctx => ctx.db.query('askRequests').collect())
+  expect(request.status).toBe('closed')
+  expect(request.journeyTitle).toBeUndefined()
+  expect((await t.run(ctx => ctx.db.query('journeys').collect()))[0]).toMatchObject({ title: '', destination: '' })
+  await expect(t.mutation(internal.requests.setRequestStatusForOwner, { ownerAuthUserId: owner, requestId: request._id, status: 'open' })).rejects.toThrow('was deleted')
   const late = await client.mutation(api.sync.pushOutboxBatch, { jobs: [again(job, () => {})] })
   expect(late.deletedJobIds).toHaveLength(1)
   expect(await t.run(ctx => ctx.db.query('syncedJourneys').collect())).toHaveLength(0)
@@ -138,6 +151,10 @@ test('the publish request the iPhone app encodes is accepted', async () => {
   await t.mutation(internal.profiles.saveForOwner, { ownerAuthUserId: owner, handle: 'asha', isPublic: true })
   const stops = parsePublicGuideStops(nativePublish.stops)!
   expect(stops).toHaveLength(nativePublish.stops.length)
+  await expect(t.mutation(internal.listings.publishForOwner, {
+    ownerAuthUserId: owner, localPathID: 'bad', title: 'Day', destination: 'Penang', subtitle: '', disclaimer: 'kill yourself',
+    approximateLocations: true, privacyReviewed: true, visibility: 'unlisted', stops,
+  })).rejects.toThrow('isn’t allowed')
   const { stops: _stops, privacyReviewed: _reviewed, visibility: _visibility, ...rest } = nativePublish as any
   const published = await t.mutation(internal.listings.publishForOwner, {
     ownerAuthUserId: owner, localPathID: rest.localPathID, title: rest.title, destination: rest.destination, subtitle: rest.subtitle,
@@ -154,4 +171,6 @@ test('stops without a resolved place are published without coordinates or IDs', 
   expect(sanitizePublicGuideStops([stop])[0].latitude).toBeUndefined()
   expect(parsePublicGuideStops([{ orderIndex: 0, notes: '' }])).toBeNull()
   expect(parsePublicGuideStops('nope')).toBeNull()
+  // An unnamed source may be Google's, whose names and coordinates we cannot publish.
+  for (const placeSource of [undefined, 'somewhere']) expect(parsePublicGuideStops([{ orderIndex: 0, title: 'Tip', notes: '', placeSource }])).toBeNull()
 })

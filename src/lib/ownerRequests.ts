@@ -10,7 +10,6 @@ export type OwnerRecommendation = {
   category: RecommendationCategory; place: Place; note: string; referenceURL?: string
   status: 'pending' | 'accepted' | 'ignored'; canBlockContributor: boolean; submittedAt: number
 }
-export const reportReasons = ['Inappropriate or offensive', 'Spam or commercial', 'Unsafe or dangerous advice'] as const
 
 /** Owner calls always go through the same-origin Worker with a fresh token. */
 async function owner<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {

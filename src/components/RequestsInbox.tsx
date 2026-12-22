@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SignedOutError } from '../lib/auth'
 import { categoryLabel } from '../lib/contracts'
-import { ownerRequestsAPI, reportReasons, type OwnerRecommendation, type OwnerRequest } from '../lib/ownerRequests'
+import { reportReasons } from '../lib/contracts'
+import { ownerRequestsAPI, type OwnerRecommendation, type OwnerRequest } from '../lib/ownerRequests'
 
 const messageFor = (reason: unknown) => reason instanceof Error && reason.message !== 'Failed to fetch'
   ? reason.message : 'Vazhi could not be reached. Check your connection and try again.'

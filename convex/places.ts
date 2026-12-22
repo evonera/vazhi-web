@@ -1,5 +1,6 @@
 import { ConvexError, v } from 'convex/values'
 import { internalAction } from './_generated/server'
+import { providerFailure } from './operations'
 import { buildGoogleAutocompleteBody, buildPlaceSearchQuery, GOOGLE_AUTOCOMPLETE_FIELD_MASK, GOOGLE_PLACE_DETAILS_FIELD_MASK, googlePlaceDetailsURL } from './mapsValidation'
 
 type GooglePlace = {
@@ -19,7 +20,7 @@ export const search = internalAction({
   args: { query: v.string(), destination: v.string() },
   handler: async (_ctx, args) => {
     const apiKey = process.env.GOOGLE_PLACES_API_KEY
-    if (!apiKey) throw new ConvexError('Place search is not configured.')
+    if (!apiKey) throw providerFailure('Place search is not configured.')
     const queryText = args.query.trim()
     const destination = args.destination.trim()
     if (queryText.length > 200 || destination.length > 120) throw new ConvexError('Place search input is too long.')
@@ -30,7 +31,7 @@ export const search = internalAction({
       headers: { 'content-type': 'application/json', 'X-Goog-Api-Key': apiKey, 'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.primaryType' },
       body: JSON.stringify({ textQuery: query, pageSize: 5 }),
     })
-    if (!response.ok) throw new ConvexError('Place search is temporarily unavailable.')
+    if (!response.ok) throw providerFailure('Place search is temporarily unavailable.')
     const body = await response.json() as { places?: GooglePlace[] }
     return (body.places ?? []).flatMap((item) => normalize(item) ?? [])
   },
@@ -46,7 +47,7 @@ export const autocomplete = internalAction({
     if (input.length < 2) return []
     const destination = args.destination?.trim() ?? ''
     if (input.length > 200 || destination.length > 120) throw new ConvexError('Place search input is too long.')
-    if (!apiKey) throw new ConvexError('Place search is not configured.')
+    if (!apiKey) throw providerFailure('Place search is not configured.')
     // Places Autocomplete has no text-destination bias field. Include the
     // Journey destination as query context instead of passing a bogus cursor
     // offset that has no spatial meaning.
@@ -59,7 +60,7 @@ export const autocomplete = internalAction({
       },
       body: JSON.stringify(buildGoogleAutocompleteBody(input, destination, args.sessionToken, args.scope)),
     })
-    if (!response.ok) throw new ConvexError('Place search is temporarily unavailable.')
+    if (!response.ok) throw providerFailure('Place search is temporarily unavailable.')
     const body = await response.json() as { suggestions?: Array<{ placePrediction?: { placeId?: string; text?: { text?: string }; structuredFormat?: { mainText?: { text?: string }; secondaryText?: { text?: string } } } }> }
     return (body.suggestions ?? []).flatMap(({ placePrediction }) => {
       if (!placePrediction?.placeId || !placePrediction.text?.text) return []
@@ -73,7 +74,7 @@ export const details = internalAction({
   handler: async (_ctx, args) => {
     const apiKey = process.env.GOOGLE_PLACES_API_KEY
     if (args.placeID.trim().length < 1 || args.placeID.length > 255) throw new ConvexError('A valid Google Place ID is required.')
-    if (!apiKey) throw new ConvexError('Place search is not configured.')
+    if (!apiKey) throw providerFailure('Place search is not configured.')
     const url = googlePlaceDetailsURL(args.placeID, args.sessionToken)
     const response = await fetch(url, {
       headers: {
@@ -81,7 +82,9 @@ export const details = internalAction({
         'X-Goog-FieldMask': GOOGLE_PLACE_DETAILS_FIELD_MASK,
       },
     })
-    if (!response.ok) throw new ConvexError('Place details are temporarily unavailable.')
+    // Google retires Place IDs, so an unknown one is not an outage.
+    if (response.status === 404) throw new ConvexError('Place details are no longer available.')
+    if (!response.ok) throw providerFailure('Place details are temporarily unavailable.')
     const place = normalize(await response.json() as GooglePlace)
     if (!place) throw new ConvexError('Place details were incomplete.')
     return place

@@ -68,7 +68,8 @@ export const purgeJourney = internalMutation({
       await ctx.scheduler.runAfter(0, internal.journal.purgeJourney, { ownerAuthUserId, localJourneyId })
       return null
     }
-    // Replies already received stay in the owner's inbox; only new ones stop.
+    // Replies already received stay in the owner's inbox with the question and
+    // destination they answer. The Journey's own title and dates are removed.
     const journey = await ctx.db.query('journeys')
       .withIndex('by_ownerAuthUserId_and_localID', q => q
         .eq('ownerAuthUserId', ownerAuthUserId).eq('localID', localJourneyId)).unique()
@@ -76,10 +77,12 @@ export const purgeJourney = internalMutation({
     const asks = await ctx.db.query('askRequests')
       .withIndex('by_journeyId_and_createdAt', q => q.eq('journeyId', journey._id)).take(500)
     for (const ask of asks) {
-      if (ask.status !== 'open') continue
-      await ctx.db.patch(ask._id, { status: 'closed', closedAt: Date.now(), inboxVersion: (ask.inboxVersion ?? 0) + 1 })
+      await ctx.db.patch(ask._id, {
+        journeyTitle: undefined,
+        ...(ask.status === 'open' ? { status: 'closed' as const, closedAt: Date.now(), inboxVersion: (ask.inboxVersion ?? 0) + 1 } : {}),
+      })
     }
-    await ctx.db.patch(journey._id, { openAskRequestCount: 0, updatedAt: Date.now() })
+    await ctx.db.patch(journey._id, { title: '', destination: '', startsAt: undefined, endsAt: undefined, openAskRequestCount: 0, updatedAt: Date.now() })
     return null
   },
 })

@@ -19,20 +19,30 @@ const authLimiter = new RateLimiter(components.rateLimiter, {})
 /**
  * Better Auth's limits count callers. Every email also counts against its
  * recipient, because unverified sign-ins send one each and callers can rotate
- * addresses. Extra emails are dropped silently so nobody can probe accounts.
+ * addresses, and against its caller, so one client cannot use up the total.
+ * Password resets have their own total, which sign-ups cannot drain.
+ * Extra emails are dropped silently so nobody can probe accounts.
  */
-export async function mayEmail(ctx: GenericCtx<DataModel>, recipient: string) {
+export async function mayEmail(
+  ctx: GenericCtx<DataModel>, recipient: string, purpose: 'verify' | 'reset' = 'verify', client: string | null = null,
+) {
   if (!('runMutation' in ctx)) throw new Error('Auth email limits require a writable context.')
+  if (client) {
+    const caller = await authLimiter.limit(ctx, 'auth-email-client', {
+      key: client, config: { kind: 'token bucket', rate: 20, period: 3_600_000, capacity: 20 },
+    })
+    if (!caller.ok) return false
+  }
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(recipient.trim().toLowerCase()))
   const key = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
   const mine = await authLimiter.limit(ctx, 'auth-email-recipient', {
     key, config: { kind: 'token bucket', rate: 5, period: 3_600_000, capacity: 5 },
   })
   if (!mine.ok) return false
-  const total = await authLimiter.limit(ctx, 'auth-email-total', {
-    config: { kind: 'token bucket', rate: 300, period: 3_600_000, capacity: 100 },
+  const total = await authLimiter.limit(ctx, `auth-email-total:${purpose}`, {
+    config: { kind: 'token bucket', rate: purpose === 'reset' ? 100 : 300, period: 3_600_000, capacity: 100 },
   })
-  if (!total.ok) console.error('auth_email_ceiling_reached')
+  if (!total.ok) await ctx.runMutation(internal.operations.recordFailure, { code: `auth_email_ceiling_${purpose}` })
   return total.ok
 }
 
@@ -94,8 +104,8 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => betterAuth({
     requireEmailVerification: true,
     minPasswordLength: 12,
     revokeSessionsOnPasswordReset: true,
-    sendResetPassword: async ({ user, url }) => {
-      if (!await mayEmail(ctx, user.email)) return
+    sendResetPassword: async ({ user, url }, request) => {
+      if (!await mayEmail(ctx, user.email, 'reset', request?.headers.get(trustedClientHeader))) return
       await deliverAuthEmail(user.email, 'Reset your Vazhi password', `Reset your password: ${url}\n\nIf you did not request this, ignore this email.`)
     },
   },
@@ -103,8 +113,8 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => betterAuth({
     sendOnSignUp: true,
     sendOnSignIn: true,
     autoSignInAfterVerification: false,
-    sendVerificationEmail: async ({ user, url }) => {
-      if (!await mayEmail(ctx, user.email)) return
+    sendVerificationEmail: async ({ user, url }, request) => {
+      if (!await mayEmail(ctx, user.email, 'verify', request?.headers.get(trustedClientHeader))) return
       await deliverAuthEmail(user.email, 'Verify your Vazhi email', `Verify your email: ${url}\n\nOnly verify this address if you created a Vazhi account.`)
     },
   },

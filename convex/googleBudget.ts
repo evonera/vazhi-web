@@ -1,6 +1,6 @@
 import { DAY, RateLimiter } from '@convex-dev/rate-limiter'
-import { ConvexError } from 'convex/values'
 import { components } from './_generated/api'
+import { providerFailure } from './operations'
 import type { MutationCtx } from './_generated/server'
 
 const limiter = new RateLimiter(components.rateLimiter, {})
@@ -18,5 +18,5 @@ export async function reserveGoogleRequest(ctx: MutationCtx, api: 'places' | 'ro
   const { ok } = await limiter.limit(ctx, `google:${api}:${rate}`, {
     config: { kind: 'fixed window', rate, period: DAY },
   })
-  if (!ok) throw new ConvexError(api === 'places' ? 'Place search is busy today. Try again tomorrow.' : 'Travel estimates are busy today. Try again tomorrow.')
+  if (!ok) throw providerFailure(api === 'places' ? 'Place search is busy today. Try again tomorrow.' : 'Travel estimates are busy today. Try again tomorrow.')
 }
