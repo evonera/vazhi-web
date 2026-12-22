@@ -162,8 +162,9 @@ test('a provider outage alerts the operator, but a rejected request does not', a
       await reportFailure(ctx, 'place_search', error)
     }
     await reportFailure(ctx, 'place_search', new ConvexError('Place search input is too long.'))
+    try { await ctx.runAction(internal.routes.compute, { stops: [{ placeId: 'a' }, { placeId: 'b' }], travelMode: 'WALK' }) } catch (error) { await reportFailure(ctx, 'route_compute', error) }
   })
-  expect(await t.run(ctx => ctx.db.query('operationalFailures').collect())).toMatchObject([{ code: 'place_search', count: 1 }])
+  expect(await t.run(ctx => ctx.db.query('operationalFailures').collect())).toMatchObject([{ code: 'place_search', count: 1 }, { code: 'route_compute', count: 1 }])
   vi.unstubAllGlobals()
 })
 

@@ -498,7 +498,8 @@ http.route({ path: '/api/owner/places/autocomplete', method: 'POST', handler: ht
   if (!input) return json({ message: 'Enter at least two characters to search.' }, 400)
   try {
     await ctx.runMutation(internal.placeLimits.consumeOwnerSearch, { ownerAuthUserId })
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'place_search_budget', error)
     return json({ message: 'Place search limit reached. Try again later.' }, 429)
   }
   try {
@@ -534,7 +535,8 @@ http.route({ path: '/api/owner/places/search', method: 'POST', handler: httpActi
   }
   try {
     await ctx.runMutation(internal.placeLimits.consumeOwnerSearch, { ownerAuthUserId })
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'place_search_budget', error)
     return json({ message: 'Place search limit reached. Try again later.' }, 429)
   }
   try {
