@@ -81,6 +81,8 @@ test('a deletion is final, reported, and private to its owner', async () => {
   const result = await first.client.mutation(api.sync.pushOutboxBatch, { jobs: [late] })
   expect(result.syncedJobIds).toEqual([late.jobId])
   expect(result.deletedJobIds).toEqual([late.jobId])
+  // A lost response must not turn into a claim that the Moment is backed up.
+  expect((await first.client.mutation(api.sync.pushOutboxBatch, { jobs: [late] })).deletedJobIds).toEqual([late.jobId])
   const rows = await t.run(ctx => ctx.db.query('syncedMoments').collect())
   expect(rows.filter(row => row.localMomentId === job.moment.id).map(row => row.ownerAuthUserId)).toEqual([second.owner])
   // The Journey itself was not deleted, so its newer title still applies.

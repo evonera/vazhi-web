@@ -75,14 +75,17 @@ function Replies({ requestID }: { requestID: string }) {
   const [replies, setReplies] = useState<OwnerRecommendation[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
-  const alive = useRef(true)
+  const latest = useRef(0)
   const load = useCallback(() => {
+    // Only the newest request may update the list, so a slow earlier answer
+    // cannot bring back a reply that was just hidden.
+    const turn = ++latest.current
     setError(null)
     ownerRequestsAPI.recommendations(requestID)
-      .then(rows => { if (alive.current) setReplies(rows) })
-      .catch(reason => { if (alive.current) setError(messageFor(reason)) })
+      .then(rows => { if (turn === latest.current) setReplies(rows) })
+      .catch(reason => { if (turn === latest.current) setError(messageFor(reason)) })
   }, [requestID])
-  useEffect(() => { alive.current = true; load(); return () => { alive.current = false } }, [load])
+  useEffect(() => { load(); return () => { latest.current += 1 } }, [load])
 
   if (error) return <p className="form-error" role="alert">{error} <button type="button" className="text-link" onClick={load}>Try again</button></p>
   if (!replies) return <p role="status">Loading replies…</p>
@@ -99,6 +102,7 @@ function Reply({ reply, onSorted, onHidden }: {
   reply: OwnerRecommendation; onSorted: (status: 'accepted' | 'ignored') => void; onHidden: (message: string) => void
 }) {
   const [busy, setBusy] = useState(false)
+  const [confirmingBlock, setConfirmingBlock] = useState(false)
   const [error, setError] = useState<string | null>(null)
   async function run(action: () => Promise<unknown>, done: () => void) {
     setBusy(true); setError(null)
@@ -125,8 +129,12 @@ function Reply({ reply, onSorted, onHidden }: {
         <div>
           {reportReasons.map(reason => <button key={reason} type="button" className="text-link" disabled={busy}
             onClick={() => void run(() => ownerRequestsAPI.report(reply.id, reason), () => onHidden('Reported and hidden. Thank you.'))}>{reason}</button>)}
-          {reply.canBlockContributor && <button type="button" className="text-link" disabled={busy}
-            onClick={() => void run(() => ownerRequestsAPI.block(reply.id), () => onHidden('Blocked. You won’t see replies from this person’s browser.'))}>Block this person</button>}
+          {reply.canBlockContributor && (confirmingBlock ? <>
+            <p>Block this person? Their replies will be hidden, and blocking can’t be undone yet.</p>
+            <button type="button" className="text-link" disabled={busy}
+              onClick={() => void run(() => ownerRequestsAPI.block(reply.id), () => onHidden('Blocked. You won’t see replies from this person’s browser.'))}>Yes, block</button>
+            <button type="button" className="text-link" disabled={busy} onClick={() => setConfirmingBlock(false)}>Cancel</button>
+          </> : <button type="button" className="text-link" disabled={busy} onClick={() => setConfirmingBlock(true)}>Block this person</button>)}
         </div>
       </details>
     </div>

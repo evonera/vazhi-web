@@ -6,6 +6,7 @@ import schema from '../convex/schema'
 import { components, internal } from '../convex/_generated/api'
 import { containsBlockedContent } from '../convex/contentFilter'
 import { normalizedReferenceURL } from '../convex/requests'
+import { mayEmail } from '../convex/betterAuth/auth'
 import { trustedClientAddress, trustedClientHeader, withTrustedClient } from '../convex/authClient'
 import { edgeIngressSignature } from '../src/lib/edgeIngressSignature'
 import { clientNetwork } from '../src/lib/publicIngress'
@@ -38,8 +39,8 @@ test('reference links are normalized, and blank or unsafe ones never reach the i
 })
 
 test('the filter blocks slurs and threats without rejecting real places', async () => {
-  for (const bad of ['you f4ggot', 'KILL YOURSELF', 'k\u00efke']) expect(containsBlockedContent(bad)).toBe(true)
-  for (const fine of ['Scunthorpe station', 'Cockburn Street, Edinburgh', 'Spice garden', 'Pho 24 on 5th', 'Shiitake at the market', 'Paris 1er']) expect(containsBlockedContent(fine)).toBe(false)
+  for (const bad of ['you f4ggot', 'KILL YOURSELF', 'k\u00efkes']) expect(containsBlockedContent(bad)).toBe(true)
+  for (const fine of ['Scunthorpe station', 'Cockburn Street, Edinburgh', 'Spice garden', 'Pho 24 on 5th', 'Shiitake at the market', 'Paris 1er', 'Ask for Kike, the owner', 'Spic Macay festival', 'a chink in the wall', 'KYS Hotel', 'Pedo La']) expect(containsBlockedContent(fine)).toBe(false)
   expect(containsBlockedContent('house rule', 'house rule, other')).toBe(true)
   const { ask, tip } = await setup()
   const { slug } = await ask()
@@ -72,6 +73,10 @@ test('moderators can close an Ask and hide a profile; the owner cannot undo it',
   expect(await t.query(internal.requests.getPublicBySlug, { slug })).toBeNull()
   expect(await t.query(internal.listings.getPublicProfileByHandle, { handle: 'asha' })).toBeNull()
   await expect(tip(slug)).rejects.toThrow('no longer')
+  // Lifting a restriction must never close an Ask that was not hidden.
+  const second = await ask(2)
+  expect((await moderate({ target: 'ask', key: second.slug, hidden: false })).status).toBe(200)
+  expect(await t.query(internal.requests.getPublicBySlug, { slug: second.slug })).not.toBeNull()
   const [request] = await t.run(ctx => ctx.db.query('askRequests').collect())
   await expect(t.mutation(internal.requests.setRequestStatusForOwner, { ownerAuthUserId: owner, requestId: request._id, status: 'open' })).rejects.toThrow('after a report')
   await t.finishAllScheduledFunctions(vi.runAllTimers)
@@ -122,4 +127,12 @@ test('an IPv6 customer cannot rotate addresses to escape a limit', () => {
   expect(clientNetwork('2001:db8:1:2:aaaa::1')).toBe(clientNetwork('2001:0db8:0001:0002::ffff'))
   expect(clientNetwork('2001:db8:1:3::1')).not.toBe(clientNetwork('2001:db8:1:2::1'))
   expect(clientNetwork('::ffff:203.0.113.7')).toBe('203.0.113.7')
+})
+
+test('one address cannot be flooded with sign-in emails', async () => {
+  const { t } = await setup()
+  const results: boolean[] = []
+  for (let n = 0; n < 7; n += 1) results.push(await t.action(ctx => mayEmail(ctx as never, n % 2 ? 'Victim@Example.test' : 'victim@example.test')))
+  expect(results).toEqual([true, true, true, true, true, false, false])
+  expect(await t.action(ctx => mayEmail(ctx as never, 'other@example.test'))).toBe(true)
 })

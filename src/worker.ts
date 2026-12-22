@@ -356,6 +356,8 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   // Real files (scripts, styles, images) first. The asset binding answers 404
   // for everything else, because unknown addresses must not look like pages.
+  // Shared links often arrive with an encoded `@`; the page itself decodes it.
+  if (/^\/%40/i.test(url.pathname)) url.pathname = `/@${url.pathname.slice(4)}`
   const isPage = url.pathname === '/' || url.pathname === '/index.html' || /^\/(?:ask\/|@)/.test(url.pathname)
   if (!isPage) {
     const asset = await env.ASSETS.fetch(request)

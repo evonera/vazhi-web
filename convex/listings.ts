@@ -429,10 +429,10 @@ export const moderatePublicSurface = internalMutation({
     const wasOpen = request.status === 'open'
     // Restoring only lifts the block; the owner decides whether to reopen.
     await ctx.db.patch(request._id, {
-      closedByModeration: hidden, status: 'closed', closedAt: request.closedAt ?? Date.now(),
-      inboxVersion: (request.inboxVersion ?? 0) + 1,
+      closedByModeration: hidden, inboxVersion: (request.inboxVersion ?? 0) + 1,
+      ...(hidden ? { status: 'closed' as const, closedAt: request.closedAt ?? Date.now() } : {}),
     })
-    const journey = wasOpen ? await ctx.db.get(request.journeyId) : null
+    const journey = hidden && wasOpen ? await ctx.db.get(request.journeyId) : null
     if (journey) await ctx.db.patch(journey._id, { openAskRequestCount: Math.max(0, journey.openAskRequestCount - 1), updatedAt: Date.now() })
     return null
   },

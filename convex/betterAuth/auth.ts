@@ -14,8 +14,27 @@ import { RateLimiter } from '@convex-dev/rate-limiter'
 import { revokeAppleCredentialForDeletion } from '../appleTokenRevocation'
 import { trustedClientHeader } from '../authClient'
 
-const emailSendingPaths = new Set(['/sign-up/email', '/request-password-reset', '/send-verification-email'])
 const authLimiter = new RateLimiter(components.rateLimiter, {})
+
+/**
+ * Better Auth's limits count callers. Every email also counts against its
+ * recipient, because unverified sign-ins send one each and callers can rotate
+ * addresses. Extra emails are dropped silently so nobody can probe accounts.
+ */
+export async function mayEmail(ctx: GenericCtx<DataModel>, recipient: string) {
+  if (!('runMutation' in ctx)) throw new Error('Auth email limits require a writable context.')
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(recipient.trim().toLowerCase()))
+  const key = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  const mine = await authLimiter.limit(ctx, 'auth-email-recipient', {
+    key, config: { kind: 'token bucket', rate: 5, period: 3_600_000, capacity: 5 },
+  })
+  if (!mine.ok) return false
+  const total = await authLimiter.limit(ctx, 'auth-email-total', {
+    config: { kind: 'token bucket', rate: 300, period: 3_600_000, capacity: 100 },
+  })
+  if (!total.ok) console.error('auth_email_ceiling_reached')
+  return total.ok
+}
 
 export const authComponent = createClient<DataModel, typeof schema>(components.betterAuth, {
   local: { schema },
@@ -65,15 +84,6 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => betterAuth({
           allowed: false, retryAfter: Math.max(1, Math.ceil((retryAfter ?? rule.window * 1000) / 1000)),
         })
         if (!result.ok) return retry(result.retryAfter)
-        // Per-client limits do not stop one actor using many addresses, so
-        // endpoints that send email also have a ceiling across all clients.
-        const path = key.slice(key.indexOf('|') + 1)
-        if (emailSendingPaths.has(path)) {
-          const total = await authLimiter.limit(ctx, `auth-email-total:${path}`, {
-            config: { kind: 'token bucket', rate: 300, period: 3_600_000, capacity: 100 },
-          })
-          if (!total.ok) return retry(total.retryAfter)
-        }
         return { allowed: true, retryAfter: null }
       },
     },
@@ -85,6 +95,7 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => betterAuth({
     minPasswordLength: 12,
     revokeSessionsOnPasswordReset: true,
     sendResetPassword: async ({ user, url }) => {
+      if (!await mayEmail(ctx, user.email)) return
       await deliverAuthEmail(user.email, 'Reset your Vazhi password', `Reset your password: ${url}\n\nIf you did not request this, ignore this email.`)
     },
   },
@@ -93,6 +104,7 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => betterAuth({
     sendOnSignIn: true,
     autoSignInAfterVerification: false,
     sendVerificationEmail: async ({ user, url }) => {
+      if (!await mayEmail(ctx, user.email)) return
       await deliverAuthEmail(user.email, 'Verify your Vazhi email', `Verify your email: ${url}\n\nOnly verify this address if you created a Vazhi account.`)
     },
   },

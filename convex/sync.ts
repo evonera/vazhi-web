@@ -47,7 +47,12 @@ export const pushOutboxBatch = mutation({
         .withIndex('by_ownerAuthUserId_and_jobId', (q) => q
           .eq('ownerAuthUserId', ownerAuthUserId).eq('jobId', item.jobId))
         .unique()
-      if (completed) { syncedJobIds.push(item.jobId); continue }
+      if (completed) {
+        syncedJobIds.push(item.jobId)
+        // The first answer may have been lost, so repeat what it said.
+        if (completed.skippedAsDeleted) deletedJobIds.push(item.jobId)
+        continue
+      }
 
       const validationError = getOutboxJobValidationError(item)
       if (validationError) {
@@ -64,7 +69,7 @@ export const pushOutboxBatch = mutation({
       // still hold this Journey; acknowledge the job without restoring it.
       if (await isTombstoned(ctx, ownerAuthUserId, 'journey', journeySnapshot.id)) {
         await ctx.db.insert('syncedOutboxJobs', {
-          ownerAuthUserId, jobId: item.jobId, actionType: item.actionType, completedAt: Date.now(),
+          ownerAuthUserId, jobId: item.jobId, actionType: item.actionType, completedAt: Date.now(), skippedAsDeleted: true,
         })
         syncedJobIds.push(item.jobId)
         deletedJobIds.push(item.jobId)
@@ -125,6 +130,7 @@ export const pushOutboxBatch = mutation({
 
       await ctx.db.insert('syncedOutboxJobs', {
         ownerAuthUserId, jobId: item.jobId, actionType: item.actionType, completedAt: Date.now(),
+        ...(momentDeleted ? { skippedAsDeleted: true } : {}),
       })
       syncedJobIds.push(item.jobId)
     }

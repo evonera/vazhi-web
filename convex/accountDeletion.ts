@@ -36,17 +36,19 @@ type Phase = typeof phases[number]
 const PURGE_PLAN = 2
 const BATCH = 50
 const CHILD_BATCH = 100
+// Published versions carry every stop's text, so a page of them can be large.
+const VERSION_BATCH = 20
 
 type PurgeResult = { cursor?: string; done: boolean }
 
 /** Page through the owner's parents and empty each before moving past it. */
 async function purgeByParent<Parent extends { _id: unknown }>(
   page: { page: Parent[]; isDone: boolean; continueCursor: string }, cursor: string | undefined,
-  purgeChildren: (parent: Parent) => Promise<number>,
+  purgeChildren: (parent: Parent) => Promise<number>, childBatch = CHILD_BATCH,
 ): Promise<PurgeResult> {
   for (const parent of page.page) {
     // Too many children for one transaction: come back to the same page.
-    if (await purgeChildren(parent) >= CHILD_BATCH) return { cursor, done: false }
+    if (await purgeChildren(parent) >= childBatch) return { cursor, done: false }
   }
   return page.isDone ? { done: true } : { cursor: page.continueCursor, done: false }
 }
@@ -61,8 +63,8 @@ async function purgePhase(ctx: MutationCtx, phase: Phase, owner: string, cursor:
     for (const row of rows) await ctx.db.delete(row._id)
     return rows.length
   }
-  const listings = () => ctx.db.query('publicItineraryListings')
-    .withIndex('by_ownerAuthUserId_and_localPathID', q => q.eq('ownerAuthUserId', owner)).paginate(parents)
+  const listings = (numItems = parents.numItems) => ctx.db.query('publicItineraryListings')
+    .withIndex('by_ownerAuthUserId_and_localPathID', q => q.eq('ownerAuthUserId', owner)).paginate({ ...parents, numItems })
   const paths = () => ctx.db.query('paths')
     .withIndex('by_ownerAuthUserId_and_localPathID', q => q.eq('ownerAuthUserId', owner)).paginate(parents)
 
@@ -74,8 +76,8 @@ async function purgePhase(ctx: MutationCtx, phase: Phase, owner: string, cursor:
       return purgeByParent(await listings(), cursor, async listing => removeAll(await ctx.db.query('reports')
         .withIndex('by_listingId_and_createdAt', q => q.eq('listingId', listing._id)).take(CHILD_BATCH)))
     case 'itineraryVersions':
-      return purgeByParent(await listings(), cursor, async listing => removeAll(await ctx.db.query('itineraryVersions')
-        .withIndex('by_listingId_and_versionNumber', q => q.eq('listingId', listing._id)).take(CHILD_BATCH)))
+      return purgeByParent(await listings(1), cursor, async listing => removeAll(await ctx.db.query('itineraryVersions')
+        .withIndex('by_listingId_and_versionNumber', q => q.eq('listingId', listing._id)).take(VERSION_BATCH)), VERSION_BATCH)
     case 'recommendations': {
       const page = await ctx.db.query('askRequests')
         .withIndex('by_ownerAuthUserId_and_createdAt', q => q.eq('ownerAuthUserId', owner)).paginate(parents)

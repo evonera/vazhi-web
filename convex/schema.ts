@@ -225,6 +225,7 @@ export default defineSchema({
     jobId: v.string(),
     actionType: v.string(),
     completedAt: v.number(),
+    skippedAsDeleted: v.optional(v.boolean()),
   }).index('by_ownerAuthUserId_and_jobId', ['ownerAuthUserId', 'jobId']),
 
   // Cloud records mirror selected private journal metadata. Media files never

@@ -32,6 +32,8 @@ test('a missing guide is a 404 but a backend outage is not', async () => {
   expect((await get('/@asha/penang-walk')).status).toBe(404)
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('down') }))
   expect((await get('/@asha/penang-walk')).status).toBe(200)
+  // Encoded links open the same guide.
+  expect((await get('/%40asha/penang-walk')).status).toBe(200)
 })
 
 test('shared pages carry a large PNG preview, and private links stay out of search', async () => {
