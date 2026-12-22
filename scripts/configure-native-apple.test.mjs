@@ -29,3 +29,9 @@ test('a non-Apple signing curve is rejected', () => {
   const wrong = generateKeyPairSync('ec', { namedCurve: 'secp384r1' }).privateKey.export({ format: 'pem', type: 'pkcs8' })
   assert.throws(() => createNativeClientSecret({ ...configuration, pem: wrong }), /P-256/)
 })
+
+test('the website secret is issued to the Services ID for up to 180 days', () => {
+  const { claims } = createNativeClientSecret({ ...configuration, bundleID: 'com.evonera.vazhi.web', days: 180 })
+  assert.equal(claims.sub, 'com.evonera.vazhi.web')
+  assert.ok(claims.exp - claims.iat < 15_777_000, 'Apple rejects longer lifetimes')
+})

@@ -31,7 +31,7 @@ Configure each deployment separately. `SITE_URL` must be the matching Worker/cus
 | Email/password | `RESEND_API_KEY`, `AUTH_EMAIL_FROM` | Verify sender domain; test verification/reset delivery |
 | Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Web OAuth client, authorized origin `SITE_URL`, callback `SITE_URL/api/auth/callback/google` |
 | Discord | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | OAuth redirect `SITE_URL/api/auth/callback/discord` |
-| Apple web | `APPLE_SERVICE_ID`, `APPLE_CLIENT_SECRET`, `APPLE_BUNDLE_ID` | Apple Developer service/domain configuration and callback `SITE_URL/api/auth/callback/apple`; rotate the signed client secret before expiry |
+| Apple web | `APPLE_SERVICE_ID`, `APPLE_CLIENT_SECRET`, `APPLE_BUNDLE_ID` | Apple Developer service/domain configuration and callback `SITE_URL/api/auth/callback/apple`; rotate the signed client secret before expiry. Production uses Services ID `com.evonera.vazhi.web`; create or rotate the secret with `scripts/configure-native-apple.mjs --service=com.evonera.vazhi.web --days=180`. If `SITE_URL` changes, add the new domain and callback to the Services ID first |
 
 Existing `BETTER_AUTH_SECRET`, `RATE_LIMIT_SALT`, Places/Routes keys, and Worker ingress secrets remain server configuration. Maps API keys are not Google OAuth credentials. `/api/owner/auth-capabilities` returns booleans only; missing methods are visibly unavailable rather than launching broken OAuth.
 
