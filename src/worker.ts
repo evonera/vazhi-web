@@ -313,7 +313,8 @@ function secured(response: Response, env: Env) {
   headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()')
   if (headers.get('content-type')?.includes('text/html')) {
     headers.set('x-frame-options', 'DENY')
-    if (env.VAZHI_ENVIRONMENT !== 'development') headers.set('content-security-policy', contentSecurityPolicy(env))
+    // Vite's dev server needs inline scripts and a local backend.
+    if (env.VAZHI_ENVIRONMENT !== 'development' && import.meta.env.MODE !== 'development') headers.set('content-security-policy', contentSecurityPolicy(env))
   }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
