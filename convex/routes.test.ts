@@ -64,7 +64,7 @@ test('save rejects a wrong leg count and stale route revisions', async () => {
   })).rejects.toThrow('incomplete route')
   await expect(t.mutation(internal.routes.saveSnapshotForOwner, {
     ...args, routeRevision: 1, snapshot: validSnapshot,
-  })).rejects.toThrow('Path changed')
+  })).rejects.toThrow('Itinerary changed')
   await expect(t.mutation(internal.routes.saveSnapshotForOwner, {
     ...args, snapshot: { ...validSnapshot, legs: [{ distanceMeters: 0, duration: '315576000001s' }] },
   })).rejects.toThrow('incomplete route')
@@ -74,11 +74,11 @@ test('a different owner cannot save or read a Path route snapshot', async () => 
   const { t, args } = await setup()
   await expect(t.mutation(internal.routes.saveSnapshotForOwner, {
     ...args, ownerAuthUserId: 'owner-b', snapshot: validSnapshot,
-  })).rejects.toThrow('Path not found')
+  })).rejects.toThrow('Itinerary not found')
   expect(await t.run(ctx => ctx.db.query('routeSnapshots').collect())).toHaveLength(0)
 
   await t.mutation(internal.routes.saveSnapshotForOwner, { ...args, snapshot: validSnapshot })
   await expect(t.query(internal.routes.latestSnapshotForOwner, {
     ownerAuthUserId: 'owner-b', pathId: args.pathId, travelMode: args.travelMode, now: Date.now(),
-  })).rejects.toThrow('Path not found')
+  })).rejects.toThrow('Itinerary not found')
 })

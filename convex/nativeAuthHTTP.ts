@@ -18,8 +18,8 @@ const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body)
 const base64URL = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const hash = async (value: string) => base64URL(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))))
 async function input(request: Request): Promise<Record<string, unknown>> {
-  const text = await request.text()
-  if (text.length > 2048) throw new Error('Oversized request')
+  const text = await readBoundedRequestBody(request, 2_048)
+  if (text === null) throw new Error('Oversized request')
   const value: unknown = JSON.parse(text)
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid request')
   return value as Record<string, unknown>

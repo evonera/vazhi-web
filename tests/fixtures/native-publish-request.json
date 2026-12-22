@@ -1,0 +1,42 @@
+{
+  "localPathID": "55555555-5555-4555-8555-555555555555",
+  "visibility": "unlisted",
+  "privacyReviewed": true,
+  "title": "A day in Penang",
+  "destination": "George Town",
+  "subtitle": "Slow morning",
+  "disclaimer": "Draft travel notes created with Vazhi. Based on personal traveler observations. Not verified business hours, prices, or live transit schedules.",
+  "approximateLocations": true,
+  "stops": [
+    {
+      "id": "44444444-4444-4444-8444-444444444440",
+      "orderIndex": 0,
+      "notes": "Go early.",
+      "isApproximateLocation": true,
+      "title": "Clan Jetties",
+      "placeSource": "manual",
+      "placeName": "Clan Jetties",
+      "locality": "George Town",
+      "latitude": 5.41,
+      "longitude": 100.33
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444441",
+      "orderIndex": 1,
+      "notes": "Go early.",
+      "isApproximateLocation": false,
+      "title": "My breakfast stop",
+      "placeSource": "google",
+      "placeProviderID": "ChIJtest",
+      "authorTitle": "My breakfast stop"
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444442",
+      "orderIndex": 2,
+      "notes": "Go early.",
+      "isApproximateLocation": true,
+      "title": "Night market tip",
+      "placeSource": "unresolved"
+    }
+  ]
+}

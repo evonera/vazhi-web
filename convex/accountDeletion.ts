@@ -17,7 +17,7 @@ export async function accountMayAcceptWork(ctx: MutationCtx | QueryCtx, ownerAut
 }
 
 // Dependents precede their parents so ownership remains verifiable throughout
-// the purge. Each scheduled mutation paginates one bounded table page.
+// the purge. Each scheduled mutation removes one bounded batch.
 const phases = [
   'moderationActions', 'reports', 'itineraryVersions',
   'recommendations', 'pathStops', 'privateRouteStops', 'routeSnapshots',
@@ -27,73 +27,125 @@ const phases = [
   'profileHandleAliases', 'profiles', 'nativeAuthGrants', 'reelImports', 'recommendationSubmissions',
   'appleRevocationCredentials', 'blockedAskContributors',
   'privatePlaceMemberships', 'privatePlaceLists', 'savedPlaces', 'privatePlaceReceipts', 'privatePlaceVersions',
+  'journalTombstones',
 ] as const
 
 type Phase = typeof phases[number]
-type OwnedRow = {
-  ownerAuthUserId?: string
-  mediaStorageId?: Id<'_storage'>
-  listingId?: Id<'publicItineraryListings'>
-  recommendationId?: Id<'recommendations'>
-  reportId?: Id<'reports'>
-  listingSlug?: string
-  askRequestId?: Id<'askRequests'>
-  pathId?: Id<'paths'>
+// Bump when phases or their cursors change meaning, so a job started by an
+// older deployment restarts cleanly instead of reusing an unrelated cursor.
+const PURGE_PLAN = 2
+const BATCH = 50
+const CHILD_BATCH = 100
+// Published versions carry every stop's text, so a page of them can be large.
+const VERSION_BATCH = 20
+
+type PurgeResult = { cursor?: string; done: boolean }
+
+/** Page through the owner's parents and empty each before moving past it. */
+async function purgeByParent<Parent extends { _id: unknown }>(
+  page: { page: Parent[]; isDone: boolean; continueCursor: string }, cursor: string | undefined,
+  purgeChildren: (parent: Parent) => Promise<number>, childBatch = CHILD_BATCH,
+): Promise<PurgeResult> {
+  for (const parent of page.page) {
+    // Too many children for one transaction: come back to the same page.
+    if (await purgeChildren(parent) >= childBatch) return { cursor, done: false }
+  }
+  return page.isDone ? { done: true } : { cursor: page.continueCursor, done: false }
 }
 
-async function belongsToAccount(ctx: MutationCtx, phase: Phase, row: OwnedRow, ownerAuthUserId: string) {
-  if (row.ownerAuthUserId !== undefined) return row.ownerAuthUserId === ownerAuthUserId
-  if (phase === 'recommendations' && row.askRequestId) {
-    const request = await ctx.db.get(row.askRequestId)
-    return request?.ownerAuthUserId === ownerAuthUserId
+/**
+ * Remove one bounded batch of a phase using only owner- or parent-prefixed
+ * indexes, so the cost follows this account's data and not everyone's.
+ */
+async function purgePhase(ctx: MutationCtx, phase: Phase, owner: string, cursor: string | undefined): Promise<PurgeResult> {
+  const parents = { numItems: 5, cursor: cursor ?? null }
+  const removeAll = async (rows: Array<{ _id: Id<any> }>) => {
+    for (const row of rows) await ctx.db.delete(row._id)
+    return rows.length
   }
-  if (phase === 'pathStops' && row.pathId) {
-    const path = await ctx.db.get(row.pathId)
-    return path?.ownerAuthUserId === ownerAuthUserId
+  const listings = (numItems = parents.numItems) => ctx.db.query('publicItineraryListings')
+    .withIndex('by_ownerAuthUserId_and_localPathID', q => q.eq('ownerAuthUserId', owner)).paginate({ ...parents, numItems })
+  const paths = () => ctx.db.query('paths')
+    .withIndex('by_ownerAuthUserId_and_localPathID', q => q.eq('ownerAuthUserId', owner)).paginate(parents)
+
+  switch (phase) {
+    case 'moderationActions':
+      return purgeByParent(await listings(), cursor, async listing => removeAll(await ctx.db.query('moderationActions')
+        .withIndex('by_listingId_and_createdAt', q => q.eq('listingId', listing._id)).take(CHILD_BATCH)))
+    case 'reports':
+      return purgeByParent(await listings(), cursor, async listing => removeAll(await ctx.db.query('reports')
+        .withIndex('by_listingId_and_createdAt', q => q.eq('listingId', listing._id)).take(CHILD_BATCH)))
+    case 'itineraryVersions':
+      return purgeByParent(await listings(1), cursor, async listing => removeAll(await ctx.db.query('itineraryVersions')
+        .withIndex('by_listingId_and_versionNumber', q => q.eq('listingId', listing._id)).take(VERSION_BATCH)), VERSION_BATCH)
+    case 'recommendations': {
+      const page = await ctx.db.query('askRequests')
+        .withIndex('by_ownerAuthUserId_and_createdAt', q => q.eq('ownerAuthUserId', owner)).paginate(parents)
+      return purgeByParent(page, cursor, async ask => {
+        const rows = await ctx.db.query('recommendations')
+          .withIndex('by_askRequestId_and_submittedAt', q => q.eq('askRequestId', ask._id)).take(CHILD_BATCH)
+        for (const row of rows) {
+          await removeAll(await ctx.db.query('reports')
+            .withIndex('by_recommendationId_and_status_and_reportFingerprint', q => q.eq('recommendationId', row._id)).collect())
+          await removeAll(await ctx.db.query('moderationActions')
+            .withIndex('by_recommendationId', q => q.eq('recommendationId', row._id)).collect())
+          await ctx.db.delete(row._id)
+        }
+        return rows.length
+      })
+    }
+    case 'pathStops':
+      return purgeByParent(await paths(), cursor, async path => removeAll(await ctx.db.query('pathStops')
+        .withIndex('by_pathId_and_orderIndex', q => q.eq('pathId', path._id)).take(CHILD_BATCH)))
+    case 'privateRouteStops':
+      return purgeByParent(await paths(), cursor, async path => removeAll(await ctx.db.query('privateRouteStops')
+        .withIndex('by_pathId_and_orderIndex', q => q.eq('pathId', path._id)).take(CHILD_BATCH)))
+    case 'recommendationSubmissions': {
+      // Its parents are already gone by this phase; receipts are owner-indexed.
+      const rows = await ctx.db.query('recommendationSubmissions')
+        .withIndex('by_ownerAuthUserId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+      return { done: await removeAll(rows) < BATCH }
+    }
+    case 'reelImports': {
+      const rows = await ctx.db.query('reelImports')
+        .withIndex('by_ownerAuthUserId_and_createdAt', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+      for (const row of rows) if (row.mediaStorageId) await ctx.storage.delete(row.mediaStorageId)
+      return { done: await removeAll(rows) < BATCH }
+    }
+    default: {
+      const rows = await ownedRows(ctx, phase, owner)
+      return { done: await removeAll(rows) < BATCH }
+    }
   }
-  if (phase === 'itineraryVersions' && row.listingId) {
-    const listing = await ctx.db.get(row.listingId)
-    return listing?.ownerAuthUserId === ownerAuthUserId
+}
+
+type ChildPhase = 'moderationActions' | 'reports' | 'itineraryVersions' | 'recommendations' | 'pathStops' |
+  'privateRouteStops' | 'recommendationSubmissions' | 'reelImports'
+
+function ownedRows(ctx: MutationCtx, phase: Exclude<Phase, ChildPhase>, owner: string): Promise<Array<{ _id: Id<any> }>> {
+  const db = ctx.db
+  switch (phase) {
+    case 'routeSnapshots': return db.query(phase).withIndex('by_ownerAuthUserId_and_pathId_and_travelMode', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'askRequests': return db.query(phase).withIndex('by_ownerAuthUserId_and_createdAt', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'paths': return db.query(phase).withIndex('by_ownerAuthUserId_and_localPathID', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'publicItineraryListings': return db.query(phase).withIndex('by_ownerAuthUserId_and_localPathID', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'journeys': return db.query(phase).withIndex('by_ownerAuthUserId_and_localID', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'syncedMoments': return db.query(phase).withIndex('by_ownerAuthUserId_and_localMomentId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'syncedJourneys': return db.query(phase).withIndex('by_ownerAuthUserId_and_localJourneyId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'syncedOutboxJobs': return db.query(phase).withIndex('by_ownerAuthUserId_and_jobId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'aiUsageEvents': return db.query(phase).withIndex('by_ownerAuthUserId_and_createdAt', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'profileHandleAliases': return db.query(phase).withIndex('by_ownerAuthUserId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'profiles': return db.query(phase).withIndex('by_ownerAuthUserId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'nativeAuthGrants': return db.query(phase).withIndex('by_ownerAuthUserId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'appleRevocationCredentials': return db.query(phase).withIndex('by_ownerAuthUserId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'blockedAskContributors': return db.query(phase).withIndex('by_ownerAuthUserId_and_contributorKeyHash', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'privatePlaceMemberships': return db.query(phase).withIndex('by_owner_and_id', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'privatePlaceLists': return db.query(phase).withIndex('by_owner_and_id', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'savedPlaces': return db.query(phase).withIndex('by_owner_and_id', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'privatePlaceReceipts': return db.query(phase).withIndex('by_owner_and_operation', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'privatePlaceVersions': return db.query(phase).withIndex('by_ownerAuthUserId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
+    case 'journalTombstones': return db.query(phase).withIndex('by_ownerAuthUserId_and_kind_and_localId', q => q.eq('ownerAuthUserId', owner)).take(BATCH)
   }
-  if (phase === 'moderationActions' && row.reportId) {
-    const report = await ctx.db.get(row.reportId)
-    if (report?.listingId) {
-      const listing = await ctx.db.get(report.listingId)
-      return listing?.ownerAuthUserId === ownerAuthUserId
-    }
-    if (report?.listingSlug) {
-      const listing = await ctx.db.query('publicItineraryListings')
-        .withIndex('by_slug', (q) => q.eq('slug', report.listingSlug!)).first()
-      return listing?.ownerAuthUserId === ownerAuthUserId
-    }
-    if (report?.recommendationId) {
-      const recommendation = await ctx.db.get(report.recommendationId)
-      const request = recommendation ? await ctx.db.get(recommendation.askRequestId) : null
-      return request?.ownerAuthUserId === ownerAuthUserId
-    }
-    if (row.listingId) {
-      const listing = await ctx.db.get(row.listingId)
-      return listing?.ownerAuthUserId === ownerAuthUserId
-    }
-  }
-  if (phase === 'reports') {
-    if (row.askRequestId) {
-      const request = await ctx.db.get(row.askRequestId)
-      return request?.ownerAuthUserId === ownerAuthUserId
-    }
-    if (row.recommendationId) {
-      const recommendation = await ctx.db.get(row.recommendationId)
-      const request = recommendation ? await ctx.db.get(recommendation.askRequestId) : null
-      return request?.ownerAuthUserId === ownerAuthUserId
-    }
-    const listing = row.listingId
-      ? await ctx.db.get(row.listingId)
-      : row.listingSlug
-        ? await ctx.db.query('publicItineraryListings').withIndex('by_slug', (q) => q.eq('slug', row.listingSlug!)).first()
-        : null
-    return listing?.ownerAuthUserId === ownerAuthUserId
-  }
-  return false
 }
 
 export const prepare = internalMutation({
@@ -103,7 +155,7 @@ export const prepare = internalMutation({
       .withIndex('by_ownerAuthUserId', (q) => q.eq('ownerAuthUserId', ownerAuthUserId)).first()
     if (existing) return
     const jobId = await ctx.db.insert('accountDeletionJobs', {
-      ownerAuthUserId, state: 'pending', phase: 0, createdAt: Date.now(),
+      ownerAuthUserId, state: 'pending', plan: PURGE_PLAN, phase: 0, createdAt: Date.now(),
     })
     // If auth deletion succeeds but the afterDelete callback is interrupted,
     // recover by checking whether Better Auth's user record still exists.
@@ -122,7 +174,7 @@ export const activate = internalMutation({
       // Never recreate it for an account that is actually still alive.
       if (await authComponent.getAnyUserById(ctx, ownerAuthUserId)) return
       const jobId = await ctx.db.insert('accountDeletionJobs', {
-        ownerAuthUserId, state: 'active', phase: 0, createdAt: Date.now(),
+        ownerAuthUserId, state: 'active', plan: PURGE_PLAN, phase: 0, createdAt: Date.now(),
       })
       await ctx.scheduler.runAfter(0, internal.accountDeletion.purgeNext, { jobId })
       return
@@ -154,24 +206,20 @@ export const purgeNext = internalMutation({
   handler: async (ctx, { jobId }) => {
     const job = await ctx.db.get(jobId)
     if (!job || job.state !== 'active') return
+    if (job.plan !== PURGE_PLAN) {
+      await ctx.db.patch(jobId, { plan: PURGE_PLAN, phase: 0, cursor: undefined })
+      await ctx.scheduler.runAfter(0, internal.accountDeletion.purgeNext, { jobId })
+      return
+    }
     const phase = phases[job.phase]
     if (!phase) {
       await ctx.db.delete(jobId)
       return
     }
-    const page = await ctx.db.query(phase).paginate({ numItems: 50, cursor: job.cursor ?? null })
-    for (const row of page.page) {
-      const ownedRow = row as OwnedRow
-      if (await belongsToAccount(ctx, phase, ownedRow, job.ownerAuthUserId)) {
-        if (phase === 'reelImports' && ownedRow.mediaStorageId) {
-          await ctx.storage.delete(ownedRow.mediaStorageId)
-        }
-        await ctx.db.delete(row._id)
-      }
-    }
-    await ctx.db.patch(jobId, page.isDone
+    const result = await purgePhase(ctx, phase, job.ownerAuthUserId, job.cursor)
+    await ctx.db.patch(jobId, result.done
       ? { phase: job.phase + 1, cursor: undefined }
-      : { cursor: page.continueCursor })
+      : { cursor: result.cursor })
     await ctx.scheduler.runAfter(0, internal.accountDeletion.purgeNext, { jobId })
   },
 })

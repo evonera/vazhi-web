@@ -61,3 +61,10 @@ The iOS client also purges older locally stored Google place details at startup.
 ## Account deletion
 
 The native app reauthenticates with Apple and calls Better Auth's `delete-user` endpoint using a fresh, in-memory session token. The app converts that account's local Journey ownership to guest before deletion, so a subsequent Apple sign-in cannot silently re-upload the old journal. Better Auth's deletion hooks create a cleanup job and, after the auth user is removed, schedule bounded pages across related cloud tables. A recovery job activates cleanup if the post-delete hook is interrupted. The job row is removed when cleanup finishes; inspect `accountDeletionJobs` for stalled jobs after launch. The deletion path has automated multi-table and multi-page coverage, but still requires a real Apple-account end-to-end test. Apple token revocation is a separate launch gate once the Developer configuration is available.
+
+## Release order for the December 2026 fixes
+
+1. Deploy Convex first, then the Worker, then upload the iOS build. The new app sends fields the old server rejects. The new server accepts both old and new apps.
+2. Convex sign-in now trusts the client address only from the Worker's signature, so `EDGE_INGRESS_SIGNING_SECRET` and `RATE_LIMIT_SALT` must be set in both places before deploying.
+3. `VITE_CONVEX_SITE_URL` and the Worker's `CONVEX_HTTP_URL` must have the same origin, or the content security policy blocks public pages.
+4. On the preview deployment, check one email sign-in on the web, one journal backup, one publish and one Ask reply before touching production.

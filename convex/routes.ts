@@ -1,12 +1,14 @@
 import { ConvexError, v } from 'convex/values'
 import { paginationOptsValidator } from 'convex/server'
 import { internalAction, internalMutation, internalQuery, mutation } from './_generated/server'
+import { providerFailure } from './operations'
 import { authComponent } from './betterAuth/auth'
 import type { GenericCtx } from '@convex-dev/better-auth/utils'
 import type { DataModel } from './_generated/dataModel'
 import { RateLimiter, DAY } from '@convex-dev/rate-limiter'
 import { components, internal } from './_generated/api'
 import { accountDeletionRequested } from './accountDeletion'
+import { reserveGoogleRequest } from './googleBudget'
 import { isCurrentRouteRevision, validatePrivatePathRouteInput } from '../src/lib/pathRoutingValidation'
 import { isUsableCachedRouteSnapshot, isValidRouteSnapshot, parseGoogleRouteResponse } from './routeResponseValidation'
 
@@ -36,13 +38,13 @@ function routeWaypointForPlace(place: {
 }): RouteWaypoint {
   if (place.provider === 'google') {
     const placeId = place.providerPlaceID?.trim()
-    if (!placeId) throw new ConvexError('A Google Path stop is missing its Place ID. Choose the place again.')
+    if (!placeId) throw new ConvexError('A Google itinerary stop is missing its Place ID. Choose the place again.')
     return { placeId }
   }
   const { latitude, longitude } = place
   if (latitude === undefined || longitude === undefined || !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
     latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
-    throw new ConvexError('A Path stop is missing a valid location. Edit the stop before calculating a route.')
+    throw new ConvexError('A stop is missing a valid location. Edit the stop before calculating a route.')
   }
   return { latitude, longitude }
 }
@@ -62,6 +64,7 @@ export const reserveOwnerRouteCalculation = internalMutation({
       key: args.ownerAuthUserId, throws: false,
     })
     if (!result.ok) throw new ConvexError('Route calculations are temporarily limited. Wait a little and try again.')
+    await reserveGoogleRequest(ctx, 'routes')
     return null
   },
 })
@@ -139,7 +142,7 @@ export const storedStopsForOwner = internalQuery({
   args: { ownerAuthUserId: v.string(), pathId: v.id('paths') },
   handler: async (ctx, args) => {
     const path = await ctx.db.get(args.pathId)
-    if (!path || path.ownerAuthUserId !== args.ownerAuthUserId) throw new ConvexError('Path not found.')
+    if (!path || path.ownerAuthUserId !== args.ownerAuthUserId) throw new ConvexError('Itinerary not found.')
     const privateStops = await ctx.db.query('privateRouteStops')
       .withIndex('by_pathId_and_orderIndex', (q) => q.eq('pathId', path._id)).order('asc').take(26)
     const stops: RouteWaypoint[] = privateStops.length > 0
@@ -157,9 +160,9 @@ export const saveSnapshotForOwner = internalMutation({
   handler: async (ctx, args) => {
     if (await accountDeletionRequested(ctx, args.ownerAuthUserId)) throw new ConvexError('This account is being deleted.')
     const path = await ctx.db.get(args.pathId)
-    if (!path || path.ownerAuthUserId !== args.ownerAuthUserId) throw new ConvexError('Path not found.')
+    if (!path || path.ownerAuthUserId !== args.ownerAuthUserId) throw new ConvexError('Itinerary not found.')
     if (!isCurrentRouteRevision(path.routeRevision ?? 0, args.routeRevision)) {
-      throw new ConvexError('Path changed while routing. Calculate the updated Path again.')
+      throw new ConvexError('Itinerary changed while routing. Calculate the updated itinerary again.')
     }
     const privateStops = await ctx.db.query('privateRouteStops')
       .withIndex('by_pathId_and_orderIndex', (q) => q.eq('pathId', args.pathId)).take(26)
@@ -222,7 +225,7 @@ export const latestSnapshotForOwner = internalQuery({
   args: { ownerAuthUserId: v.string(), pathId: v.id('paths'), travelMode, now: v.number() },
   handler: async (ctx, args) => {
     const path = await ctx.db.get(args.pathId)
-    if (!path || path.ownerAuthUserId !== args.ownerAuthUserId) throw new ConvexError('Path not found.')
+    if (!path || path.ownerAuthUserId !== args.ownerAuthUserId) throw new ConvexError('Itinerary not found.')
     const result = await ctx.db.query('routeSnapshots')
       .withIndex('by_ownerAuthUserId_and_pathId_and_travelMode', (q) => q
         .eq('ownerAuthUserId', args.ownerAuthUserId).eq('pathId', args.pathId).eq('travelMode', args.travelMode))
@@ -244,9 +247,9 @@ export const compute = internalAction({
   args: { stops: v.array(routeWaypoint), travelMode },
   handler: async (_ctx, args) => {
     if (args.stops.length < 2) throw new ConvexError('Choose at least two stops to calculate a route.')
-    if (args.stops.length > 25) throw new ConvexError('A Path can route up to 25 stops at once.')
+    if (args.stops.length > 25) throw new ConvexError('An itinerary can route up to 25 stops at once.')
     const apiKey = process.env.GOOGLE_ROUTES_API_KEY
-    if (!apiKey) throw new ConvexError('Routing is not configured.')
+    if (!apiKey) throw providerFailure('Routing is not configured.')
     const toWaypoint = (point: { placeId: string } | { latitude: number; longitude: number }) =>
       'placeId' in point ? { placeId: point.placeId }
         : { location: { latLng: { latitude: point.latitude, longitude: point.longitude } } }
@@ -263,7 +266,7 @@ export const compute = internalAction({
         travelMode: args.travelMode, computeAlternativeRoutes: false, polylineQuality: 'OVERVIEW',
       }),
     })
-    if (!response.ok) throw new ConvexError('Routing is temporarily unavailable.')
+    if (!response.ok) throw providerFailure('Routing is temporarily unavailable.')
     const body: unknown = await response.json().catch(() => null)
     const route = parseGoogleRouteResponse(body, args.stops.length - 1)
     if (!route) throw new ConvexError('Routing returned an incomplete route.')

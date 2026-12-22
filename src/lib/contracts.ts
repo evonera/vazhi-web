@@ -101,3 +101,6 @@ export function isSafeReferenceURL(value: string): boolean {
     return false
   }
 }
+
+/** Must match the reasons `reportRecommendationForOwner` accepts. */
+export const reportReasons = ['Inappropriate or offensive', 'Spam', 'Harassment or bullying', 'Unsafe or misleading'] as const

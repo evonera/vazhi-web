@@ -2,11 +2,12 @@ import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 
 import { QRCodeSVG } from 'qrcode.react'
 import { categoryLabel, type Place, type PublicAskRequest, type PublicListing, type PublicProfile, recommendationCategories, type RecommendationCategory } from './lib/contracts'
 import { publicAskAPI, publicGuideAPI } from './lib/api'
-import { getConvexAccessToken } from './lib/auth'
 import { OwnerSignInPage, OwnerAccountControls } from './components/OwnerAuth'
 import { TurnstileField } from './components/TurnstileField'
 import { clearPendingRecommendationID, pendingRecommendationID } from './lib/recommendationSubmission'
-import { PrivacyContent, ReportContent, TermsContent } from './legal'
+import { PrivacyContent, ReportContent, SupportContent, TermsContent } from './legal'
+import { RequestCard, useOwnerRequests } from './components/RequestsInbox'
+import { supportEmail } from './lib/site'
 
 const demoRequest: PublicAskRequest = { slug: 'demo-malaysia', prompt: 'Going to Malaysia in November — where should I go?', destination: 'Malaysia', journeyTitle: 'Malaysia in November', status: 'open' }
 const closedDemoRequest: PublicAskRequest = { ...demoRequest, slug: 'demo-malaysia-closed', status: 'closed' }
@@ -34,41 +35,194 @@ export function App() {
     return <PublicGuidePage handle={profileRoute.handle} slug={profileRoute.slug} versionNumber={version} />
   }
   if (profileRoute) return <PublicProfilePage handle={profileRoute.handle} />
-  if (['/privacy', '/legal/privacy'].includes(window.location.pathname.replace(/\/$/, ''))) return <LegalPage title="Privacy" content={<PrivacyContent />} />
-  if (['/terms', '/legal/terms'].includes(window.location.pathname.replace(/\/$/, ''))) return <LegalPage title="Terms" content={<TermsContent />} />
-  if (window.location.pathname === '/report') return <LegalPage title="Report a link" content={<ReportContent />} />
-  if (window.location.pathname === '/sign-in') return <OwnerSignInPage />
-  if (window.location.pathname === '/requests') return <RequestsPage />
-  if (window.location.pathname === '/download') return <DownloadPage />
-  return <LandingPage />
+  const path = window.location.pathname.replace(/(.)\/$/, '$1')
+  switch (path) {
+    case '/': case '/index.html': return <LandingPage />
+    case '/privacy': case '/legal/privacy': return <LegalPage title="Privacy" content={<PrivacyContent />} />
+    case '/terms': case '/legal/terms': return <LegalPage title="Terms" content={<TermsContent />} />
+    case '/support': return <LegalPage title="Support" content={<SupportContent />} />
+    case '/report': return <LegalPage title="Report content" content={<ReportContent />} />
+    case '/sign-in': return <OwnerSignInPage />
+    case '/requests': return <RequestsPage />
+    case '/download': return <DownloadPage />
+    default: return <NotFoundPage />
+  }
 }
 
 function SiteHeader({ campaign = false }: { campaign?: boolean }) {
   return <header className={`site-header ${campaign ? 'site-header--campaign' : ''}`}>
     <a className="wordmark" href="/" aria-label="Vazhi home">vazhi<span aria-hidden="true">.</span></a>
-    <nav aria-label="Primary navigation"><a href="/#product">Product</a><a href="/#safety">Safety</a><a href="/privacy">Privacy</a><a href="mailto:hello@vazhi.app">Contact</a></nav>
+    <nav aria-label="Primary navigation"><a href="/#product">Product</a><a href="/#safety">Safety</a><a href="/privacy">Privacy</a><a href="/support">Support</a></nav>
     <a className="header-download" href="/download">iPhone launch <span aria-hidden="true">↗</span></a>
   </header>
 }
 
 function LandingPage() {
   return <main className="campaign-page">
-    <section className="campaign-hero"><div className="campaign-frame"><SiteHeader campaign />
-      <div className="hero-copy"><p className="hero-kicker">A private journal for the places you notice</p><h1>Capture places.<br />Ask your people.<br />Plan a day.</h1><p>Save the small moments, gather trusted recommendations, and turn the places you love into an editable itinerary.</p><div className="hero-actions"><a className="button button--light" href="/download">iPhone launch details <span aria-hidden="true">↗</span></a><a className="button button--quiet" href="/ask/demo-malaysia">Try Ask the Way <span aria-hidden="true">→</span></a></div><p className="platform-note">iPhone available soon</p></div><DeviceStack />
-    </div><a className="scroll-cue" href="#product">See how it works <span aria-hidden="true">↓</span></a></section>
-    <section id="product" className="product-intro content-band"><p className="section-label">NOT ANOTHER TRIP SPREADSHEET</p><h2>Three rituals for remembering where to go.</h2><p>Vazhi keeps the energetic part of travel planning social, then keeps the useful part quietly yours.</p></section>
-    <section className="feature-grid" aria-label="How Vazhi works"><FeatureCard number="01" name="Capture" title="Save the little things you notice." body="Shoot a photo, leave a voice note, or pin the café you want to remember. Capture works before you’re ready to plan." tone="paper" art="capture" /><FeatureCard number="02" name="Ask the Way" title="Ask people who get your taste." body="Make one link for your story. Friends add a place, a reason, and a little local context — no download needed." tone="surface" art="ask" /><FeatureCard number="03" name="Itinerary" title="Turn good tips into a day that flows." body="Choose the stops, change their order, and check travel estimates. Keep your itinerary private or deliberately publish a guide." tone="paper" art="path" /></section>
-    <section className="ask-demo" aria-labelledby="demo-title"><div className="ask-demo-copy"><p className="section-label">ASK THE WAY</p><h2 id="demo-title">One link. A much better trip.</h2><p>Post a question, get named recommendations, and decide exactly what makes it onto your itinerary. Friends can also choose to reply anonymously.</p><a className="text-cta" href="/ask/demo-malaysia">Open the Malaysia demo <span aria-hidden="true">→</span></a></div><div className="prompt-preview" aria-label="Example Ask the Way request"><p className="mini-brand">vazhi. <span>Ask the Way</span></p><p className="prompt-emoji" aria-hidden="true">✈︎</p><p className="prompt-question">Going to Malaysia in November — where should I go?</p><p className="prompt-destination">MALAYSIA</p><a href="/ask/demo-malaysia">Recommend a place <span aria-hidden="true">↗</span></a></div></section>
-    <section id="safety" className="safety-band"><p className="section-label">YOUR STUFF, YOUR CALL</p><h2>Private by default.<br />Social on purpose.</h2><div className="safety-points"><p><strong>Share a question, not your whole journal.</strong> Ask the Way links show your question and destination, not your private Moments.</p><p><strong>Friends choose how to reply.</strong> They can leave a name or submit anonymously. No app or account is needed.</p><p><strong>You close the link.</strong> Stop new recommendations any time. Itineraries stay private unless you publish a guide.</p></div><a className="text-cta" href="/privacy">Read our privacy notice <span aria-hidden="true">→</span></a></section>
-    <section className="download-band" aria-labelledby="download-title"><div><p className="section-label">TAKE THE WAY WITH YOU</p><h2 id="download-title">The next good place is already waiting.</h2><p>Scan for iPhone launch details. Android is coming soon.</p><div className="download-actions"><a className="button button--dark" href="/download">iPhone launch details <span aria-hidden="true">↗</span></a><span className="coming-soon">Android · coming soon</span></div></div><a className="qr-card" href="/download" aria-label="Open Vazhi download page"><QRCodeSVG value={downloadURL} size={154} bgColor="#f6f1eb" fgColor="#090909" level="M" includeMargin /><span>SCAN FOR LAUNCH DETAILS</span></a></section><SiteFooter />
+    <section className="campaign-hero">
+      <div className="campaign-frame">
+        <SiteHeader campaign />
+        <div className="hero-container">
+          <div className="hero-copy">
+            <h1>Capture places.<br />Ask your people.<br />Plan a day.</h1>
+            <p className="hero-lede">Save the small moments you notice, gather trusted recommendations from friends, and turn the places you love into a private itinerary you’ll actually follow.</p>
+            <div className="hero-actions">
+              <a className="button button--light" href="/download">iPhone launch details <span aria-hidden="true">↗</span></a>
+              <a className="button button--quiet" href="/ask/demo-malaysia">Try Ask the Way <span aria-hidden="true">→</span></a>
+            </div>
+            <p className="platform-note">iPhone app coming soon</p>
+          </div>
+          <HeroArtifact />
+        </div>
+      </div>
+      <a className="scroll-cue" href="#product">See how it works <span aria-hidden="true">↓</span></a>
+    </section>
+
+    <section id="product" className="product-intro content-band">
+      <h2>Three rituals for remembering where to go.</h2>
+      <p>Vazhi keeps the energetic part of travel planning social, then keeps the useful part quietly yours.</p>
+    </section>
+
+    <section className="feature-grid" aria-label="How Vazhi works">
+      <article className="feature-card">
+        <div className="feature-visual ritual-capture" aria-hidden="true">
+          <div className="capture-pill">
+            <span>Toh Soon Cafe · Campbell St</span>
+            <div className="capture-audio-wave"><span /><span /><span /><span /><span /></div>
+          </div>
+          <p className="capture-note">"Toasted Hainan bread over charcoal embers. Sit in the narrow alley between shophouses."</p>
+        </div>
+        <h3>Save the little things you notice.</h3>
+        <p>Before you organize, just notice. Take a photo, leave a voice note, or pin the café you want to remember. Capture works offline with one thumb, before you’re ready to plan.</p>
+      </article>
+
+      <article className="feature-card">
+        <div className="feature-visual ritual-ask" aria-hidden="true">
+          <div className="ask-link-pill">
+            <span>Malaysia in November</span>
+            <span className="ask-link-badge">Ask link</span>
+          </div>
+          <div className="ask-quote-preview">
+            <strong>Priya:</strong> "Village Park in Petaling Jaya for breakfast. Go early for the nasi lemak ayam goreng."
+          </div>
+        </div>
+        <h3>Ask people who get your taste.</h3>
+        <p>Skip generic blog lists and sponsored pins. Make one beautiful link for your story. Friends add a place, a reason, and a little local context — no download needed.</p>
+      </article>
+
+      <article className="feature-card">
+        <div className="feature-visual ritual-route" aria-hidden="true">
+          <div className="route-step">
+            <span className="route-index">1</span>
+            <span>Toh Soon Cafe · Kopi & Toast</span>
+          </div>
+          <span className="route-leg-duration">12 min walk · 850 m</span>
+          <div className="route-step">
+            <span className="route-index">2</span>
+            <span>Armenian Street · Heritage Walk</span>
+          </div>
+        </div>
+        <h3>Turn good tips into a day that flows.</h3>
+        <p>Choose what matters, reorder the stops, and check realistic travel estimates. Keep your itinerary private or deliberately publish a curated guide.</p>
+      </article>
+    </section>
+
+    <section className="ask-demo" aria-labelledby="demo-title">
+      <div className="ask-demo-copy">
+        <h2 id="demo-title">One link. A much better trip.</h2>
+        <p>Post a question, get named recommendations, and decide exactly what makes it onto your itinerary. Friends can also choose to reply anonymously.</p>
+        <a className="text-cta" href="/ask/demo-malaysia">Open the Malaysia demo <span aria-hidden="true">→</span></a>
+      </div>
+      <div className="prompt-preview" aria-label="Example Ask the Way request">
+        <div className="prompt-header">
+          <p className="mini-brand">vazhi. <span>Ask the Way</span></p>
+          <span className="prompt-tag">Malaysia</span>
+        </div>
+        <p className="prompt-question">Going to Malaysia in November — where should I go?</p>
+        <div className="prompt-preview-sample">
+          <strong>Priya recommended Village Park Restaurant, Petaling Jaya</strong>
+          <p>"Go early for the nasi lemak ayam goreng; the sambal is sweet-spicy perfection."</p>
+        </div>
+        <a href="/ask/demo-malaysia">Recommend a place <span aria-hidden="true">↗</span></a>
+      </div>
+    </section>
+
+    <section id="safety" className="safety-band">
+      <h2>Private by default.<br />Social on purpose.</h2>
+      <div className="safety-points">
+        <div className="safety-point-card">
+          <strong>Share a question, not your whole journal.</strong>
+          <p>Ask the Way links show your question and destination, not your private Moments or camera roll.</p>
+        </div>
+        <div className="safety-point-card">
+          <strong>Friends choose how to reply.</strong>
+          <p>They can leave a name or submit anonymously. No app, account, or sign-in is needed to help.</p>
+        </div>
+        <div className="safety-point-card">
+          <strong>You close the link.</strong>
+          <p>Stop new recommendations any time. Itineraries stay private unless you deliberately publish a guide.</p>
+        </div>
+      </div>
+      <a className="text-cta" href="/privacy">Read our privacy notice <span aria-hidden="true">→</span></a>
+    </section>
+
+    <section className="download-band" aria-labelledby="download-title">
+      <div>
+        <h2 id="download-title">The next good place is already waiting.</h2>
+        <p>Scan for iPhone launch details. Android is coming soon.</p>
+        <div className="download-actions">
+          <a className="button button--dark" href="/download">iPhone launch details <span aria-hidden="true">↗</span></a>
+          <span className="coming-soon">Android · coming soon</span>
+        </div>
+      </div>
+      <a className="qr-card" href="/download" aria-label="Open Vazhi download page">
+        <QRCodeSVG value={downloadURL} size={154} bgColor="#f6f1eb" fgColor="#090909" level="M" includeMargin />
+        <span>SCAN FOR LAUNCH DETAILS</span>
+      </a>
+    </section>
+    <SiteFooter />
   </main>
 }
 
-function DeviceStack() { return <div className="device-stack" aria-label="Vazhi app previews"><div className="device device--path" aria-hidden="true"><div className="device-status"><span>9:41</span><span>● ● ●</span></div><p className="device-eyebrow">MALAYSIA IN NOVEMBER</p><h3>Saturday<br />in Penang.</h3><div className="route-orbit"><span>1</span><i /><span>2</span><i /><span>3</span></div><div className="device-route"><strong>3 places</strong><small>5.2 km · 24 min</small></div></div><div className="device device--ask" aria-hidden="true"><div className="device-status"><span>9:41</span><span>● ● ●</span></div><p className="mini-brand">vazhi. <span>Ask the Way</span></p><p className="device-question">Where should I go in Malaysia?</p><p className="device-destination">MALAYSIA</p><div className="device-answer"><span>🍜</span><p><b>Priya</b><br />Village Park. Go early.</p></div><div className="device-answer device-answer--two"><span>🌿</span><p><b>Fara</b><br />Walk the old town at sunset.</p></div></div></div> }
+function HeroArtifact() {
+  return <div className="hero-artifact device-stack" aria-label="Vazhi travel journal and Ask dispatch preview">
+    <div className="journal-sheet" aria-hidden="true">
+      <div className="journal-header">
+        <span className="journal-location"><span className="journal-location-dot" /> Penang · 5.418° N, 100.335° E</span>
+        <span className="journal-timestamp">Saturday · 07:14</span>
+      </div>
+      <h2>Toh Soon Cafe</h2>
+      <p className="journal-body">Toasted Hainan bread over charcoal embers. Sit in the narrow alley between heritage shophouses; order kopi o with soft-boiled eggs.</p>
+      <div className="journal-footer">
+        <span className="journal-chip">Voice note · 0:38</span>
+        <span>Saved to: Morning in Penang</span>
+      </div>
+    </div>
+    <div className="dispatch-sheet" aria-hidden="true">
+      <div className="dispatch-title-row">
+        <strong>Ask the Way</strong>
+        <span className="dispatch-destination">Malaysia</span>
+      </div>
+      <p className="dispatch-prompt">"Going to Malaysia in November — where should I go?"</p>
+      <div className="dispatch-replies">
+        <div className="dispatch-reply">
+          <strong>Priya:</strong>
+          <span>Village Park in Petaling Jaya. Go early, before the queue.</span>
+        </div>
+        <div className="dispatch-reply">
+          <strong>Farhan:</strong>
+          <span>In Penang, walk Armenian Street to the Clan Jetties at sunset.</span>
+        </div>
+      </div>
+      <div className="dispatch-meta">
+        <span>2 tips received</span>
+        <span>You choose what to keep</span>
+      </div>
+    </div>
+  </div>
+}
 
-function FeatureCard({ number, name, title, body, tone, art }: { number: string; name: string; title: string; body: string; tone: string; art: string }) { return <article className={`feature-card feature-card--${tone}`}><p className="feature-index"><span>{number}</span>{name}</p><div className={`feature-art feature-art--${art}`} aria-hidden="true">{art === 'capture' && <><span className="photo-shape photo-shape--one">☕</span><span className="photo-shape photo-shape--two">📷</span><span className="scribble">sunset chai<br />in Pondy</span></>}{art === 'ask' && <><span className="bubble bubble--one">The laksa here is unreal.</span><span className="bubble bubble--two">Save this spot ↓</span><span className="question-mark">?</span></>}{art === 'path' && <><span className="route-dot route-dot--one">1</span><i className="route-line" /><span className="route-dot route-dot--two">2</span><i className="route-line route-line--two" /><span className="route-dot route-dot--three">3</span></>}</div><h3>{title}</h3><p>{body}</p></article> }
-
-function SiteFooter() { return <footer className="site-footer"><a className="wordmark" href="/">vazhi<span aria-hidden="true">.</span></a><nav aria-label="Footer navigation"><a href="/#product">Product</a><a href="/#safety">Safety</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/report">Report</a></nav><p>Made for the paths worth taking.</p></footer> }
+function SiteFooter() { return <footer className="site-footer"><a className="wordmark" href="/">vazhi<span aria-hidden="true">.</span></a><nav aria-label="Footer navigation"><a href="/#product">Product</a><a href="/#safety">Safety</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="/report">Report</a></nav><p>Made for the paths worth taking.</p></footer> }
 
 function AskPage({ slug }: { slug: string }) {
   const demo = demoRequests.get(slug)
@@ -76,11 +230,11 @@ function AskPage({ slug }: { slug: string }) {
   useEffect(() => { if (demo) return; publicAskAPI.getRequest(slug).then(setRequest).catch((receivedError: Error) => setError(receivedError.message)).finally(() => setLoading(false)) }, [demo, slug])
   if (loading) return <main className="route-page route-page--centered"><p role="status">Opening Vazhi request…</p></main>
   if (error || !request) return <main className="route-page route-page--centered"><h1>This request is unavailable.</h1><p>{error ?? 'Ask the owner for a new link.'}</p><a href="/" className="button">Meet Vazhi</a></main>
-  if (request.status === 'closed') return <main className="route-page route-page--centered"><p className="eyebrow">Vazhi · Ask the Way</p><h1>This request is closed.</h1><p>The owner has stopped accepting recommendations. Their itinerary is still private.</p><a href="/" className="button">Meet Vazhi</a></main>
+  if (request.status === 'closed') return <main className="route-page route-page--centered"><span className="status-pill">Vazhi · Closed link</span><h1>This request is closed.</h1><p>The owner has stopped accepting recommendations.</p><a href="/" className="button">Meet Vazhi</a></main>
   return <main className="ask-page"><div className="ask-page__gradient"><div className="ask-page__shell"><AskHeader request={request} /><RecommendationForm request={request} demo={Boolean(demo)} /></div></div><SiteFooter /></main>
 }
 
-function AskHeader({ request }: { request: PublicAskRequest }) { return <header className="ask-header"><a className="wordmark" href="/">vazhi<span aria-hidden="true">.</span></a><p className="ask-label">Ask the Way</p><h1>{request.prompt}</h1><p className="destination">FOR {request.destination}</p><p>Know somewhere worth their time? Add one place and tell them why.</p></header> }
+function AskHeader({ request }: { request: PublicAskRequest }) { return <header className="ask-header"><a className="wordmark" href="/">vazhi<span aria-hidden="true">.</span></a><div className="destination-badge">FOR {request.destination}</div><h1>{request.prompt}</h1><p>Know somewhere worth their time? Add one place and tell them why.</p></header> }
 
 function RecommendationForm({ request, demo }: { request: PublicAskRequest; demo: boolean }) {
   const submitting = useRef(false)
@@ -137,8 +291,8 @@ function RecommendationForm({ request, demo }: { request: PublicAskRequest; demo
       submitting.current = false
     }
   }
-  if (status === 'success') return <section className="success-card" aria-live="polite"><p className="success-mark" aria-hidden="true">✓</p><p className="ask-label">SENT</p><h2>Recommendation sent.</h2><p>Your recommendation stays private to the trip owner until they choose what to use.</p><a className="button" href="/">Make your own Vazhi request <span aria-hidden="true">↗</span></a></section>
-  return <form className="recommendation-card" onSubmit={submit}><div className="recommendation-card__title"><span aria-hidden="true">✦</span><div><p className="ask-label">YOUR TIP</p><h2>Recommend a place.</h2></div></div><fieldset><legend>Who are you?</legend><label className="checkbox"><input type="checkbox" checked={anonymous} onChange={(event) => setAnonymous(event.target.checked)} /> <span>Submit anonymously</span></label>{!anonymous && <label>Your first name<input required maxLength={40} autoComplete="given-name" value={name} onChange={(event) => setName(event.target.value)} /></label>}{!anonymous && <label>Instagram handle <span className="optional">optional</span><input maxLength={50} placeholder="@yourhandle" value={handle} onChange={(event) => setHandle(event.target.value)} /></label>}</fieldset><fieldset><legend>The good stuff</legend><label>Category<select value={category} onChange={(event) => setCategory(event.target.value as RecommendationCategory)}>{recommendationCategories.map((item) => <option key={item} value={item}>{categoryLabel[item]}</option>)}</select></label><label>Find a place<input required value={selectedPlace ? placeLabel : query} placeholder={`Search in ${request.destination}`} onChange={(event) => { setSelectedPlace(null); setQuery(event.target.value) }} /></label>{searchError && <p className="form-error" role="alert">{searchError}</p>}{results.length > 0 && <div className="results" aria-label="Place results">{results.map((place) => <button key={`${place.provider}-${place.providerPlaceID ?? place.name}`} type="button" onClick={() => { setSelectedPlace(place); setResults([]) }}><strong>{place.name}</strong><span>{place.address}</span>{place.provider === 'google' && <span className="provider-attribution" translate="no">Google Maps</span>}</button>)}</div>}{selectedPlace?.provider === 'google' && <p className="provider-attribution" translate="no">Google Maps</p>}{selectedPlace && <button type="button" className="clear-place" onClick={() => { setSelectedPlace(null); setQuery('') }}>Change selected place</button>}<details className="pin-fallback"><summary>Can’t find the place? Suggest it by name</summary><p>Add a public venue or landmark, never someone’s home. The owner will resolve its location before routing.</p><label>Place name<input value={manualName} maxLength={100} onChange={(event) => setManualName(event.target.value)} /></label><button type="button" className="button" onClick={selectManualPlace}>Use this suggestion</button></details><label>Why is it worth it?<textarea required maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should they order, notice, or avoid?" /></label><label>Reference link <span className="optional">optional, https only</span><input type="url" placeholder="https://…" value={referenceURL} onChange={(event) => setReferenceURL(event.target.value)} /></label></fieldset>{!demo && <TurnstileField onToken={setTurnstileToken} resetKey={turnstileResetKey} />}{error && <p className="form-error" role="alert">{error}</p>}<button className="button button--submit" disabled={!canSubmit} type="submit">{status === 'submitting' ? 'Sending…' : 'Send recommendation'} <span aria-hidden="true">↗</span></button><p className="fine-print">Private to this trip owner. Do not submit someone’s home or sensitive location.</p><p className="fine-print">By sharing, you agree to our <a href="/legal/terms">Terms</a>. Abusive, inappropriate, or commercial recommendations may be hidden or removed. Report content in Vazhi; reports are reviewed by our team.</p></form>
+  if (status === 'success') return <section className="success-card" aria-live="polite"><p className="success-mark" aria-hidden="true">✓</p><h2>Recommendation sent.</h2><p>Your recommendation stays private to the trip owner until they choose what to use.</p><a className="button" href="/">Make your own Vazhi request <span aria-hidden="true">↗</span></a></section>
+  return <form className="recommendation-card" onSubmit={submit}><div className="recommendation-card__title"><span aria-hidden="true">✦</span><h2>Recommend a place.</h2></div><fieldset><legend>Who are you?</legend><label className="checkbox"><input type="checkbox" checked={anonymous} onChange={(event) => setAnonymous(event.target.checked)} /> <span>Submit anonymously</span></label>{!anonymous && <label>Your first name<input required maxLength={40} autoComplete="given-name" value={name} onChange={(event) => setName(event.target.value)} /></label>}{!anonymous && <label>Instagram handle <span className="optional">optional</span><input maxLength={50} placeholder="@yourhandle" value={handle} onChange={(event) => setHandle(event.target.value)} /></label>}</fieldset><fieldset><legend>The good stuff</legend><label>Category<select value={category} onChange={(event) => setCategory(event.target.value as RecommendationCategory)}>{recommendationCategories.map((item) => <option key={item} value={item}>{categoryLabel[item]}</option>)}</select></label><label>Find a place<input required value={selectedPlace ? placeLabel : query} placeholder={`Search in ${request.destination}`} onChange={(event) => { setSelectedPlace(null); setQuery(event.target.value) }} /></label>{searchError && <p className="form-error" role="alert">{searchError}</p>}{results.length > 0 && <div className="results" aria-label="Place results">{results.map((place) => <button key={`${place.provider}-${place.providerPlaceID ?? place.name}`} type="button" onClick={() => { setSelectedPlace(place); setResults([]) }}><strong>{place.name}</strong><span>{place.address}</span>{place.provider === 'google' && <span className="provider-attribution" translate="no">Google Maps</span>}</button>)}</div>}{selectedPlace?.provider === 'google' && <p className="provider-attribution" translate="no">Google Maps</p>}{selectedPlace && <button type="button" className="clear-place" onClick={() => { setSelectedPlace(null); setQuery('') }}>Change selected place</button>}<details className="pin-fallback"><summary>Can’t find the place? Suggest it by name</summary><p>Add a public venue or landmark, never someone’s home. The owner will resolve its location before routing.</p><label>Place name<input value={manualName} maxLength={100} onChange={(event) => setManualName(event.target.value)} /></label><button type="button" className="button" onClick={selectManualPlace}>Use this suggestion</button></details><label>Why is it worth it?<textarea required maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should they order, notice, or avoid?" /><span className="field-hint tabular-nums">{note.length} / 500</span></label><label>Reference link <span className="optional">optional, https only</span><input type="url" pattern="https://.*" title="Start the link with https://" maxLength={2048} placeholder="https://…" value={referenceURL} onChange={(event) => setReferenceURL(event.target.value)} /></label></fieldset>{!demo && <TurnstileField onToken={setTurnstileToken} resetKey={turnstileResetKey} />}{error && <p className="form-error" role="alert">{error}</p>}<button className="button button--submit" disabled={!canSubmit} type="submit">{status === 'submitting' ? 'Sending…' : 'Send recommendation'} <span aria-hidden="true">↗</span></button><p className="fine-print">Private to this trip owner. Do not submit someone’s home or sensitive location.</p><p className="fine-print">By sharing, you agree to our <a href="/terms">Terms</a>. Abusive, inappropriate, or commercial recommendations may be hidden or removed. Report content in Vazhi; reports are reviewed by our team.</p></form>
 }
 
 function PublicProfilePage({ handle }: { handle: string }) {
@@ -146,7 +300,7 @@ function PublicProfilePage({ handle }: { handle: string }) {
   useEffect(() => { publicGuideAPI.getProfile(handle).then(setProfile).catch(() => setError('This profile is unavailable.')) }, [handle])
   if (error) return <UnavailableGuide />
   if (!profile) return <main className="route-page route-page--centered"><p role="status">Opening guide maker…</p></main>
-  return <main className="guide-page"><SiteHeader /><section className="guide-profile"><p className="section-label">@{profile.handle}</p><h1>{profile.displayName ?? `@${profile.handle}`}</h1>{profile.bio && <p className="lede">{profile.bio}</p>}<p className="guide-privacy">Only owner-approved, versioned guides appear here. Private journals stay private.</p><div className="guide-list">{profile.listings.length === 0 ? <p>No public guides yet.</p> : profile.listings.map((listing) => <a className="guide-listing" key={listing.slug} href={`/@${profile.handle}/${listing.slug}`}><p className="section-label">{listing.destination} · {listing.stopCount} stops · versioned guide</p><h2>{listing.title}</h2>{listing.subtitle && <p>{listing.subtitle}</p>}<span>Open guide ↗</span></a>)}</div></section><SiteFooter /></main>
+  return <main className="guide-page"><SiteHeader /><section className="guide-profile"><span className="status-pill">@{profile.handle}</span><h1>{profile.displayName ?? `@${profile.handle}`}</h1>{profile.bio && <p className="lede">{profile.bio}</p>}<p className="guide-privacy">Only owner-approved, versioned guides appear here. Private journals stay private.</p><div className="guide-list">{profile.listings.length === 0 ? <p>No public guides yet.</p> : profile.listings.map((listing) => <a className="guide-listing" key={listing.slug} href={`/@${profile.handle}/${listing.slug}`}><div className="destination-badge">{listing.destination} · {listing.stopCount} stops</div><h2>{listing.title}</h2>{listing.subtitle && <p>{listing.subtitle}</p>}<span>Open guide ↗</span></a>)}</div></section><SiteFooter /></main>
 }
 
 function PublicGuidePage({ handle, slug, versionNumber }: { handle: string; slug: string; versionNumber?: number }) {
@@ -172,14 +326,14 @@ function PublicGuidePage({ handle, slug, versionNumber }: { handle: string; slug
       setReported(true)
       setReporting(false)
     } catch {
-      setReportError('Your report could not be sent. Please try again or email hello@vazhi.app.')
+      setReportError(`Your report could not be sent. Please try again or email ${supportEmail}.`)
     } finally {
       reportInFlight.current = false
       setSendingReport(false)
     }
   }
-  return <main className="guide-page"><SiteHeader /><article className="guide-detail">
-    <p className="section-label">@{listing.handle} · version {listing.versionNumber}</p>
+  return <main className="guide-page"><SiteHeader /><div className="guide-bridge-band"><div className="guide-bridge-shell"><span className="destination-badge">Vazhi for iPhone</span><p>Follow this route and save places on your trip.</p><a className="button button--quiet" href="/download">Get app details <span aria-hidden="true">↗</span></a></div></div><article className="guide-detail">
+    <div className="destination-badge">@{listing.handle} · version {listing.versionNumber}</div>
     <h1>{listing.title}</h1><p className="guide-place">{listing.destination}</p>
     {listing.subtitle && <p className="lede">{listing.subtitle}</p>}
     <p className="guide-disclaimer">{listing.disclaimer}</p>
@@ -201,43 +355,58 @@ function PublicGuideStop({ stop }: { stop: PublicListing['stops'][number] }) {
     ? `https://www.google.com/maps/search/?api=1&query=Google%20Maps&query_place_id=${encodeURIComponent(stop.placeProviderID)}`
     : null
   return <li>
-    <p className="section-label">Stop {stop.orderIndex + 1}{stop.isApproximateLocation ? ' · approximate location' : ''}</p>
+    <div className="guide-stop-header">
+      <span className="status-pill">Stop {stop.orderIndex + 1}{stop.isApproximateLocation ? ' · approximate' : ''}</span>
+      {googleMapsURL && <a className="guide-map-link" href={googleMapsURL} target="_blank" rel="noopener noreferrer">View place on Google Maps ↗</a>}
+    </div>
     <h2>{stop.title}</h2>
     {!isGoogle && (stop.placeName || stop.locality) && <p className="guide-place">{stop.placeName ?? stop.locality}</p>}
-    {googleMapsURL && <p><a href={googleMapsURL} target="_blank" rel="noopener noreferrer">View place on Google Maps ↗</a></p>}
-    {stop.notes && <p>{stop.notes}</p>}
+    {stop.notes && <p className="guide-stop-notes">{stop.notes}</p>}
   </li>
 }
 
-function UnavailableGuide() { return <main className="route-page route-page--centered"><h1>This guide is unavailable.</h1><p>It may be private, unpublished, or no longer available.</p><a href="/" className="button">Meet Vazhi</a></main> }
+function UnavailableGuide() { return <main className="route-page route-page--centered"><h1>This guide is unavailable.</h1><p>It may be private, unpublished, or no longer available.</p><a href="/" className="button button--light">Meet Vazhi <span aria-hidden="true">↗</span></a></main> }
 
-function DownloadPage() { return <main className="download-page"><SiteHeader /><section><p className="section-label">VAZHI ON THE WAY</p><h1>Vazhi for iPhone is almost here.</h1><p>This page will link to the App Store when Vazhi for iPhone is released. You can try the public Ask the Way demo in your browser today.</p><a className="button" href="/ask/demo-malaysia">Try the public demo <span aria-hidden="true">↗</span></a><p className="platform-note">Android · coming soon</p></section><SiteFooter /></main> }
-type OwnerRequest = { id: string; slug: string; prompt: string; destination: string; status: 'open' | 'closed'; recommendationCount: number }
-function RequestsPage() {
-  const [requests, setRequests] = useState<OwnerRequest[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [closing, setClosing] = useState<string | null>(null)
-  useEffect(() => {
-    const abort = new AbortController()
-    getConvexAccessToken().then(token => fetch('/api/owner/ask-requests', { signal: abort.signal, headers: { Authorization: `Bearer ${token}` } }))
-      .then(async response => { if (!response.ok) throw new Error('Your requests are unavailable.'); setRequests(await response.json() as OwnerRequest[]) })
-      .catch(reason => { if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Sign in to view your requests.') })
-      .finally(() => { if (!abort.signal.aborted) setLoading(false) })
-    return () => abort.abort()
-  }, [])
-  async function closeRequest(requestID: string) {
-    setClosing(requestID); setError(null)
-    try {
-      const token = await getConvexAccessToken()
-      const response = await fetch('/api/owner/ask-requests', { method: 'PATCH', headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ requestID, status: 'closed' }) })
-      if (!response.ok) throw new Error('The link could not be closed.')
-      setRequests(current => current.map(item => item.id === requestID ? { ...item, status: 'closed' } : item))
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The link could not be closed.') }
-    finally { setClosing(null) }
-  }
-  if (loading) return <main className="route-page route-page--centered"><p role="status">Loading your requests…</p></main>
-  if (error && requests.length === 0) return <main className="route-page route-page--centered"><h1>Sign in to see your requests.</h1><p role="alert">{error}</p><a className="button" href="/sign-in">Sign in</a></main>
-  return <main className="dashboard-page"><SiteHeader /><div className="dashboard-page__shell"><p className="eyebrow">Ask the Way</p><h1>Your requests</h1><OwnerAccountControls /><p className="lede">Use Vazhi on your iPhone to accept recommendations and build an itinerary.</p>{error && <p className="form-error" role="alert">{error}</p>}<section className="request-list" aria-label="Your Ask the Way requests">{requests.length === 0 ? <p>No requests yet. Create one from a Journey in Vazhi.</p> : requests.map(request => <article className="request-card" key={request.id}><p className="status">{request.status}</p><h2>{request.destination}</h2><p>{request.prompt}</p><p className="fine-print">{request.recommendationCount} recommendations · <a href={`/ask/${request.slug}`}>Open public link</a></p>{request.status === 'open' && <button className="text-link" disabled={closing !== null} onClick={() => void closeRequest(request.id)}>{closing === request.id ? 'Closing…' : 'Close link'}</button>}</article>)}</section></div><SiteFooter /></main>
+function DownloadPage() {
+  return <main className="download-page">
+    <SiteHeader />
+    <section className="download-page__container">
+      <div className="download-page__hero">
+        <div className="destination-badge">Vazhi for iPhone · Launch details</div>
+        <h1>Vazhi for iPhone is almost here.</h1>
+        <p>A quiet, private travel journal and recommendation companion for your iPhone. Capture moments locally, transcribe voice notes on-device, and turn good tips into a day you can follow.</p>
+        <div className="download-page__actions">
+          <a className="button button--light" href="/ask/demo-malaysia">Try the public demo <span aria-hidden="true">↗</span></a>
+          <a className="button button--quiet" href="/#product">See how it works <span aria-hidden="true">↓</span></a>
+        </div>
+        <p className="platform-note">Android · coming soon</p>
+      </div>
+      <div className="download-page__qr-sheet">
+        <div className="qr-card">
+          <QRCodeSVG value={downloadURL} size={154} bgColor="#f6f1eb" fgColor="#090909" level="M" includeMargin />
+          <span>Scan with your iPhone Camera to open launch details</span>
+        </div>
+      </div>
+    </section>
+    <SiteFooter />
+  </main>
 }
-function LegalPage({ title, content }: { title: string; content: ReactNode }) { return <main className="legal-page"><SiteHeader /><section><p className="section-label">VAZHI TRUST</p><h1>{title}</h1>{content}</section><SiteFooter /></main> }
+function RequestsPage() {
+  const { state, retry } = useOwnerRequests()
+  if (state.kind === 'loading') return <main className="route-page route-page--centered"><p role="status">Loading your requests…</p></main>
+  if (state.kind === 'signedOut') return <main className="route-page route-page--centered"><h1>Sign in to see your requests.</h1><p>Use the same account as the Vazhi app on your iPhone.</p><a className="button button--light" href="/sign-in">Sign in</a></main>
+  if (state.kind === 'failed') return <main className="route-page route-page--centered"><h1>Your requests didn’t load.</h1><p role="alert">{state.message}</p><button className="button button--light" onClick={retry}>Try again</button></main>
+  return <main className="dashboard-page"><SiteHeader /><div className="dashboard-page__shell">
+    <h1>Your requests</h1>
+    <p className="lede">Read and sort recommendations here. Accepted places are ready to add to an itinerary in Vazhi on your iPhone.</p>
+    <section className="request-list" aria-label="Your Ask the Way requests">
+      {state.requests.length === 0 ? <p className="request-empty">No requests yet. Create one from a Journey in Vazhi on your iPhone.</p>
+        : state.requests.map(request => <RequestCard key={request.id} initial={request} />)}
+    </section>
+    <OwnerAccountControls />
+  </div><SiteFooter /></main>
+}
+
+function NotFoundPage() { return <main className="route-page route-page--centered"><h1>We can’t find that page.</h1><p>The link may be incomplete or out of date.</p><a href="/" className="button button--light">Go to Vazhi</a></main> }
+
+function LegalPage({ title, content }: { title: string; content: ReactNode }) { return <main className="legal-page"><SiteHeader /><section><h1>{title}</h1>{content}</section><SiteFooter /></main> }

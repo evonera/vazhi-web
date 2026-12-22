@@ -2,6 +2,7 @@ import { action } from './_generated/server'
 import { v } from 'convex/values'
 import { authComponent } from './betterAuth/auth'
 import { internal } from './_generated/api'
+import { reportFailure } from './operations'
 import type { RegisteredAction } from 'convex/server'
 import type { Id } from './_generated/dataModel'
 
@@ -30,11 +31,14 @@ export const forCurrentOwner: RegisteredAction<'public', { pathID: Id<'paths'>; 
 
     const stored: { routeRevision: number; stops: Array<{ placeId: string } | { latitude: number; longitude: number }> } =
       await ctx.runQuery(internal.routes.storedStopsForOwner, { ownerAuthUserId, pathId: args.pathID })
-    await ctx.runMutation(internal.routes.reserveOwnerRouteCalculation, { ownerAuthUserId })
-    const result: RouteResult = await ctx.runAction(internal.routes.compute, {
-      stops: stored.stops,
-      travelMode: args.travelMode,
-    })
+    let result: RouteResult
+    try {
+      await ctx.runMutation(internal.routes.reserveOwnerRouteCalculation, { ownerAuthUserId })
+      result = await ctx.runAction(internal.routes.compute, { stops: stored.stops, travelMode: args.travelMode })
+    } catch (error) {
+      await reportFailure(ctx, 'route_compute', error)
+      throw error
+    }
     const saved: RouteResult = await ctx.runMutation(internal.routes.saveSnapshotForOwner, {
       ownerAuthUserId,
       pathId: args.pathID,

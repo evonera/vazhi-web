@@ -2,6 +2,7 @@ import { HOUR, RateLimiter } from '@convex-dev/rate-limiter'
 import { ConvexError, v } from 'convex/values'
 import { components, internal } from './_generated/api'
 import { internalMutation } from './_generated/server'
+import { providerFailure } from './operations'
 import type { ActionCtx } from './_generated/server'
 import {
   MAX_AI_PROVIDER_RESPONSE_BYTES,
@@ -78,7 +79,7 @@ export async function generateSuggestionsForOwner(ctx: ActionCtx, args: Generate
     const approvedInput = parseCloudAISuggestionRequest(args)
     if (!approvedInput) throw new ConvexError('That highlight request is invalid.')
     const configuration = parseAIProviderConfiguration(process.env)
-    if (!configuration) throw new ConvexError('Cloud intelligence is not configured.')
+    if (!configuration) throw providerFailure('Cloud intelligence is not configured.')
 
     const hasQuota = await ctx.runMutation(internal.ai.reserveQuota, {
       ownerAuthUserId: args.ownerAuthUserId,
@@ -194,7 +195,7 @@ export async function generateSuggestionsForOwner(ctx: ActionCtx, args: Generate
         model: configuration.model,
         outcome,
       })
-      throw new ConvexError('Cloud intelligence is temporarily unavailable.')
+      throw providerFailure('Cloud intelligence is temporarily unavailable.')
     } finally {
       clearTimeout(timeout)
     }

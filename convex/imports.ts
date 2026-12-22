@@ -2,9 +2,17 @@ import { ConvexError, v } from 'convex/values'
 import { RateLimiter, HOUR } from '@convex-dev/rate-limiter'
 import { components, internal } from './_generated/api'
 import { MutationCtx, internalAction, internalMutation, internalQuery } from './_generated/server'
+import { reserveGoogleRequest } from './googleBudget'
 import { MAX_REEL_VIDEO_BYTES } from '../src/lib/reelImportHTTP'
 import { accountMayAcceptWork } from './accountDeletion'
 import { authComponent } from './betterAuth/auth'
+
+/** Without a worker every import fails after its upload, so do not offer one. */
+export function reelImportCapabilities() {
+  const reelUploads = Boolean(process.env.MODAL_REEL_IMPORT_URL && process.env.MODAL_REEL_IMPORT_TOKEN &&
+    process.env.MODAL_IMPORT_CALLBACK_SECRET && process.env.CONVEX_SITE_URL?.startsWith('https://'))
+  return { reelUploads, reelLinks: reelUploads && process.env.REEL_URL_IMPORT_ENABLED === 'true' }
+}
 
 async function requireLiveOwner(ctx: MutationCtx, ownerAuthUserId: string) {
   if (!await accountMayAcceptWork(ctx, ownerAuthUserId)) {
@@ -313,12 +321,25 @@ export const savePlaceIDs = internalMutation({
   },
 })
 
+/** Returns how many of these searches the shared daily Google budget allows. */
+export const reservePlaceSearches = internalMutation({
+  args: { count: v.number() },
+  handler: async (ctx, { count }) => {
+    for (let granted = 0; granted < count; granted += 1) {
+      try { await reserveGoogleRequest(ctx, 'places') } catch { return granted }
+    }
+    return count
+  },
+})
+
 export const resolvePlaces = internalAction({
   args: { importId: v.id('reelImports') },
   handler: async (ctx, args) => {
     const result = await ctx.runQuery(internal.imports.candidatesForResolution, { importId: args.importId })
     if (!result) return null
-    const placeIDs = await Promise.all(result.candidates.map(async (item) => {
+    const allowed: number = await ctx.runMutation(internal.imports.reservePlaceSearches, { count: result.candidates.length })
+    const placeIDs = await Promise.all(result.candidates.map(async (item, index) => {
+      if (index >= allowed) return []
       try {
         const places: Array<{ providerPlaceID: string }> = await ctx.runAction(internal.places.search, { query: item.name, destination: '' })
         return places.slice(0, 3).map((place) => place.providerPlaceID)

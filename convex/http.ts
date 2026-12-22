@@ -2,6 +2,7 @@ import { httpRouter } from 'convex/server'
 import { httpAction } from './_generated/server'
 import { internal } from './_generated/api'
 import { authComponent, createAuth } from './betterAuth/auth'
+import { withTrustedClient } from './authClient'
 import { matchesModeratorToken } from './moderationAuth'
 import { acceptPublicReport } from './publicReportReceipt'
 import { parseModerationPagination } from './moderationPagination'
@@ -18,37 +19,62 @@ import { generateSuggestionsForOwner } from './ai'
 import { authCapabilities } from './betterAuth/configuration'
 import { registerNativeAuth } from './nativeAuthHTTP'
 import type { Doc, Id } from './_generated/dataModel'
+import { parsePublicGuideStops } from './publicGuideSanitization'
+import { reelImportCapabilities } from './imports'
+import { parseAIProviderConfiguration } from './aiProviderPolicy'
+import { normalizedReferenceURL } from './requests'
+import { expectedMessage, reportFailure } from './operations'
+import type { ActionCtx } from './_generated/server'
 import { parseImportBody, readReelImportBody, readReelVideoBody, reelVideoPreflight, safeIdempotencyKey, safeImportId, safeSourceURL } from '../src/lib/reelImportHTTP'
 
 const http = httpRouter()
 
-authComponent.registerRoutes(http, createAuth, { cors: true })
+authComponent.registerRoutes(http, withTrustedClient(createAuth), { cors: true })
 registerNativeAuth(http)
 
-http.route({ path: '/api/owner/auth-capabilities', method: 'GET', handler: httpAction(async () => json(authCapabilities())) })
+http.route({ path: '/api/owner/auth-capabilities', method: 'GET', handler: httpAction(async () => json({
+  ...authCapabilities(),
+  // The app hides optional features that this deployment cannot perform.
+  ...reelImportCapabilities(),
+  cloudAI: parseAIProviderConfiguration(process.env) !== null,
+})) })
 
-http.route({ path: '/api/owner/private-places', method: 'GET', handler: httpAction(async (ctx, request) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
+http.route({ path: '/api/owner/private-places', method: 'GET', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'private_places_read', 'Private places could not be loaded. Reconnect and try again.', async (ownerAuthUserId) => {
     const after = Number(new URL(request.url).searchParams.get('after') ?? '0')
     return privateJson(await ctx.runQuery(internal.privatePlaces.changes, { ownerAuthUserId, after }))
-  } catch { return privateJson({ message: 'Private places could not be loaded. Reconnect and try again.' }, 400) }
-}) })
-http.route({ path: '/api/owner/private-places', method: 'POST', handler: httpAction(async (ctx, request) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
+  })) })
+http.route({ path: '/api/owner/private-places', method: 'POST', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'private_places_write', 'Private changes were not saved. Your local draft is retained.', async (ownerAuthUserId) => {
     // The UTF-16-bounded payload is a JSON string inside this envelope; Unicode
     // and escaping can legitimately exceed 20 KB without exceeding field limits.
-    const raw = await readBoundedRequestBody(request, 50_000)
-    if (raw === null) return privateJson({ message: 'Place data is too large.' }, 413)
-    const input = JSON.parse(raw)
+    const input = await readJSON(request, 50_000)
     // Ownership is never accepted from a device payload.
     return privateJson(await ctx.runMutation(internal.privatePlaces.push, {
       ownerAuthUserId, operationID: input.operationID, kind: input.kind, id: input.id,
       expectedRevision: input.expectedRevision, payloadJSON: input.payloadJSON, deleted: input.deleted,
-    }))
-  } catch { return privateJson({ message: 'Private changes were not saved. Your local draft is retained.' }, 400) }
-}) })
+    } as never))
+  })) })
+
+// Journal backup: uploads use sync.pushOutboxBatch; deletions and restore are
+// plain HTTP so a phone can keep syncing against an older deployment.
+http.route({ path: '/api/owner/journal/deletions', method: 'POST', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'journal_delete', 'Deletions could not be synced yet.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 16_384)
+    const deletions = Array.isArray(input.deletions) ? input.deletions.map((item: unknown) => {
+      const row = (item ?? {}) as Record<string, unknown>
+      return { kind: row.kind, id: row.id, journeyID: row.journeyID }
+    }) : []
+    return privateJson(await ctx.runMutation(internal.journal.deleteForOwner, { ownerAuthUserId, deletions } as never))
+  })) })
+http.route({ path: '/api/owner/journal', method: 'GET', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'journal_restore', 'Your backup could not be loaded. Try again later.', async (ownerAuthUserId) => {
+    const url = new URL(request.url)
+    const page = { ownerAuthUserId, paginationOpts: { numItems: 100, cursor: url.searchParams.get('cursor') } }
+    return privateJson(url.searchParams.get('kind') === 'moments'
+      ? await ctx.runQuery(internal.journal.momentsPage, page)
+      : await ctx.runQuery(internal.journal.journeysPage, page))
+  })) })
 
 // Native clients use bearer JWTs, and browser clients may call Convex directly
 // during development. Authorization/PATCH need an explicit preflight response.
@@ -65,8 +91,8 @@ function privateJson(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': process.env.SITE_URL ?? '', 'vary': 'Origin' } })
 }
 
-function escapeXML(value: string) {
-  return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character] ?? character)
+function storedReferenceURL(value: string | undefined) {
+  try { return normalizedReferenceURL(value) } catch { return undefined }
 }
 
 async function requestBucket(request: Request) {
@@ -80,6 +106,41 @@ async function requestBucket(request: Request) {
 async function requireOwnerAuthUserId(ctx: GenericCtx<DataModel>) {
   const user = await authComponent.getAuthUser(ctx)
   return String(user._id)
+}
+
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+/** Read a small JSON object, or fail with a message written for people. */
+async function readJSON(request: Request, maximumBytes: number): Promise<Record<string, unknown>> {
+  const raw = await readBoundedRequestBody(request, maximumBytes)
+  if (raw === null) throw new RequestError(413, 'That is too much to send at once.')
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
+  } catch { /* rejected below */ }
+  throw new RequestError(400, 'That request could not be read.')
+}
+
+/**
+ * Authenticate first, then separate three outcomes the app must tell apart:
+ * signed out (401), a rejection we can explain, and our own failure (logged).
+ */
+async function ownerRoute(
+  ctx: ActionCtx, code: string, fallback: string,
+  handler: (ownerAuthUserId: string) => Promise<Response>, rejectedStatus = 400,
+) {
+  let ownerAuthUserId: string
+  try { ownerAuthUserId = await requireOwnerAuthUserId(ctx) }
+  catch { return privateJson({ message: 'Sign in again to continue.' }, 401) }
+  try { return await handler(ownerAuthUserId) }
+  catch (error) {
+    if (error instanceof RequestError) return privateJson({ message: error.message }, error.status)
+    const message = expectedMessage(error)
+    await reportFailure(ctx, code, error)
+    return privateJson({ message: message ?? fallback }, rejectedStatus)
+  }
 }
 
 async function hasVerifiedPublicIngress(request: Request, rawBody: string) {
@@ -118,19 +179,9 @@ http.route({ path: '/api/listing', method: 'GET', handler: httpAction(async (ctx
   return result ? json(result) : json({ message: 'This guide is unavailable.' }, 404)
 }) })
 
-// A public, 9:16 story card built solely from the sanitised request projection.
-http.route({ path: '/og/ask', method: 'GET', handler: httpAction(async (ctx, request) => {
-  const slug = new URL(request.url).searchParams.get('slug') ?? ''
-  const ask = await ctx.runQuery(internal.requests.getPublicBySlug, { slug })
-  if (!ask) return new Response('Not found', { status: 404 })
-  const prompt = escapeXML(ask.prompt.slice(0, 150))
-  const destination = escapeXML(ask.destination.slice(0, 80))
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920"><rect width="1080" height="1920" fill="#102d3b"/><circle cx="910" cy="250" r="330" fill="#1f6f9e" opacity=".7"/><text x="88" y="150" fill="#d8f2ff" font-family="Arial, sans-serif" font-size="42" font-weight="700">VAZHI · ASK THE WAY</text><text x="88" y="740" fill="white" font-family="Arial, sans-serif" font-size="82" font-weight="700">${prompt}</text><text x="88" y="1160" fill="#b5e6ff" font-family="Arial, sans-serif" font-size="52">For ${destination}</text><line x1="88" x2="992" y1="1450" y2="1450" stroke="#77c6eb" stroke-width="3"/><text x="88" y="1540" fill="white" font-family="Arial, sans-serif" font-size="55">Share a place worth their time.</text><text x="88" y="1780" fill="#b5e6ff" font-family="Arial, sans-serif" font-size="45">vazhi.app</text></svg>`
-  return new Response(svg, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=300' } })
-}) })
-
 http.route({ path: '/api/recommendations', method: 'POST', handler: httpAction(async (ctx, request) => {
-  const rawBody = await request.text()
+  const rawBody = await readBoundedRequestBody(request, 16_384)
+  if (rawBody === null) return json({ message: 'This request is too large.' }, 413)
   if (!await hasVerifiedPublicIngress(request, rawBody)) {
     return json({ message: 'Please complete the verification and try again.' }, 400)
   }
@@ -150,13 +201,15 @@ http.route({ path: '/api/recommendations', method: 'POST', handler: httpAction(a
       referenceURL: typeof input.referenceURL === 'string' ? input.referenceURL : undefined,
     } as never)
     return json({ accepted: true })
-  } catch {
-    return json({ message: 'We could not add that recommendation. Check the form and try again.' }, 400)
+  } catch (error) {
+    await reportFailure(ctx, 'recommendation_submit', error)
+    return json({ message: expectedMessage(error) ?? 'We could not add that recommendation. Check the form and try again.' }, 400)
   }
 }) })
 
 http.route({ path: '/places/search', method: 'POST', handler: httpAction(async (ctx, request) => {
-  const rawBody = await request.text()
+  const rawBody = await readBoundedRequestBody(request, 16_384)
+  if (rawBody === null) return json({ message: 'This request is too large.' }, 413)
   if (!await hasVerifiedPublicIngress(request, rawBody)) {
     return json({ message: 'Place search is temporarily unavailable.' }, 503)
   }
@@ -171,31 +224,40 @@ http.route({ path: '/places/search', method: 'POST', handler: httpAction(async (
       rateLimitKey: await requestBucket(request),
     })
     return json(await ctx.runAction(internal.places.search, { query, destination }))
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'public_place_search', error)
     return json({ message: 'Place search is temporarily unavailable.' }, 503)
   }
 }) })
 
 http.route({ path: '/api/reports', method: 'POST', handler: httpAction(async (ctx, request) => {
-  const rawBody = await request.text()
-  // Reports always return the same receipt so the endpoint cannot be used as
-  // a guide-existence oracle. Only edge-signed bodies reach persistence.
+  const rawBody = await readBoundedRequestBody(request, 16_384)
+  if (rawBody === null) return json({ message: 'This request is too large.' }, 413)
+  // Unknown guides and repeat reports get the same receipt, so this cannot be
+  // used to discover guides. A report we failed to store must say so.
   if (!await hasVerifiedPublicIngress(request, rawBody)) {
-    return json({ accepted: true })
+    return json({ message: 'Your report could not be sent. Please try again.' }, 400)
   }
+  let failed = false
   const reportRequest = new Request(request.url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: rawBody,
   })
   const receipt = await acceptPublicReport(reportRequest, async (input) => {
-    await ctx.runMutation(internal.listings.reportPublicListing, {
-      listingSlug: typeof input.listingSlug === 'string' ? input.listingSlug : '',
-      reason: typeof input.reason === 'string' ? input.reason : '',
-      detail: typeof input.detail === 'string' ? input.detail : undefined,
-      rateLimitKey: await requestBucket(request),
-    })
+    try {
+      await ctx.runMutation(internal.listings.reportPublicListing, {
+        listingSlug: typeof input.listingSlug === 'string' ? input.listingSlug : '',
+        reason: typeof input.reason === 'string' ? input.reason : '',
+        detail: typeof input.detail === 'string' ? input.detail : undefined,
+        rateLimitKey: await requestBucket(request),
+      })
+    } catch (error) {
+      failed = expectedMessage(error) === null
+      await reportFailure(ctx, 'guide_report', error)
+    }
   })
+  if (failed) return json({ message: 'Your report could not be sent. Please try again.' }, 503)
   return json(receipt)
 }) })
 
@@ -218,7 +280,7 @@ http.route({ path: '/api/admin/reports', method: 'PATCH', handler: httpAction(as
     return json({ message: 'Not found.' }, 404)
   }
   try {
-    const input = await request.json() as Record<string, unknown>
+    const input = await readJSON(request, 8_192)
     await ctx.runMutation(internal.listings.resolveModerationReport, {
       reportId: typeof input.reportId === 'string' ? input.reportId : '',
       action: input.action,
@@ -230,123 +292,96 @@ http.route({ path: '/api/admin/reports', method: 'PATCH', handler: httpAction(as
   }
 }) })
 
-http.route({ path: '/api/owner/ask-requests', method: 'POST', handler: httpAction(async (ctx, request) => {
-  try {
-    const input = await request.json() as Record<string, unknown>
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const result = await ctx.runMutation(internal.requests.createForOwner, {
-      ownerAuthUserId,
-      localJourneyID: typeof input.localJourneyID === 'string' ? input.localJourneyID : '',
-      title: typeof input.title === 'string' ? input.title : '',
-      destination: typeof input.destination === 'string' ? input.destination : '',
-      prompt: typeof input.prompt === 'string' ? input.prompt : '',
-    })
-    return json(result, 201)
-  } catch {
-    return json({ message: 'We could not create that request. Check your sign-in and journey details.' }, 400)
+// Close a reported Ask link or hide a reported profile; `hidden: false` lifts it.
+http.route({ path: '/api/admin/surfaces', method: 'PATCH', handler: httpAction(async (ctx, request) => {
+  if (!matchesModeratorToken(request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? null, process.env.MODERATION_API_TOKEN)) {
+    return json({ message: 'Not found.' }, 404)
   }
-}) })
-
-http.route({ path: '/api/owner/listings', method: 'POST', handler: httpAction(async (ctx, request) => {
   try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const input = await request.json() as Record<string, unknown>
-    const result = await ctx.runMutation(internal.listings.publishForOwner, {
-      ownerAuthUserId,
-      localPathID: typeof input.localPathID === 'string' ? input.localPathID : '',
-      privacyReviewed: input.privacyReviewed === true,
-      visibility: input.visibility,
-      title: typeof input.title === 'string' ? input.title : '',
-      destination: typeof input.destination === 'string' ? input.destination : '',
-      subtitle: typeof input.subtitle === 'string' ? input.subtitle : '',
-      disclaimer: typeof input.disclaimer === 'string' ? input.disclaimer : '',
-      approximateLocations: input.approximateLocations === true,
-      stops: Array.isArray(input.stops) ? input.stops : [],
+    const input = await readJSON(request, 2_048)
+    await ctx.runMutation(internal.listings.moderatePublicSurface, {
+      target: input.target, key: input.key, hidden: input.hidden,
     } as never)
-    return json(result, 201)
-  } catch {
-    return json({ message: 'We could not publish that guide. Check your profile and privacy review.' }, 400)
+    return json({ updated: true })
+  } catch (error) {
+    return json({ message: expectedMessage(error) ?? 'That content could not be updated.' }, 400)
   }
 }) })
 
-http.route({ path: '/api/owner/listings', method: 'GET', handler: httpAction(async (ctx, request) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
+const string = (value: unknown) => typeof value === 'string' ? value : ''
+const optionalString = (value: unknown) => typeof value === 'string' ? value : undefined
+
+http.route({ path: '/api/owner/ask-requests', method: 'POST', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'ask_create', 'We could not create that request. Please try again.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 8_192)
+    return json(await ctx.runMutation(internal.requests.createForOwner, {
+      ownerAuthUserId, localJourneyID: string(input.localJourneyID), title: string(input.title),
+      destination: string(input.destination), prompt: string(input.prompt),
+    }), 201)
+  })) })
+
+http.route({ path: '/api/owner/listings', method: 'POST', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'guide_publish', 'We could not publish that guide. Please try again.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 512_000)
+    const stops = parsePublicGuideStops(input.stops)
+    if (!stops) throw new RequestError(400, 'One of the stops is incomplete. Check your itinerary and try again.')
+    if (input.privacyReviewed !== true) throw new RequestError(400, 'Finish the privacy review before publishing.')
+    if (input.visibility !== 'public' && input.visibility !== 'unlisted') throw new RequestError(400, 'Choose who can see this guide.')
+    return json(await ctx.runMutation(internal.listings.publishForOwner, {
+      ownerAuthUserId, localPathID: string(input.localPathID), privacyReviewed: true, visibility: input.visibility,
+      title: string(input.title), destination: string(input.destination), subtitle: string(input.subtitle),
+      disclaimer: string(input.disclaimer), approximateLocations: input.approximateLocations === true, stops,
+    }), 201)
+  })) })
+
+http.route({ path: '/api/owner/listings', method: 'GET', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'guide_read', 'This guide could not be checked. Try again.', async (ownerAuthUserId) => {
     const localPathID = new URL(request.url).searchParams.get('localPathID') ?? ''
-    const guide = await ctx.runQuery(internal.listings.getOwnerListing, { ownerAuthUserId, localPathID })
-    return json({ guide })
-  } catch {
-    return json({ message: 'Sign in to view this guide.' }, 401)
-  }
-}) })
+    return json({ guide: await ctx.runQuery(internal.listings.getOwnerListing, { ownerAuthUserId, localPathID }) })
+  }, 503)) })
 
-http.route({ path: '/api/owner/listings', method: 'PATCH', handler: httpAction(async (ctx, request) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const input = await request.json() as Record<string, unknown>
-    await ctx.runMutation(internal.listings.archiveForOwner, {
-      ownerAuthUserId, localPathID: typeof input.localPathID === 'string' ? input.localPathID : '',
-    } as never)
+http.route({ path: '/api/owner/listings', method: 'PATCH', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'guide_unpublish', 'That guide could not be unpublished.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 2_048)
+    await ctx.runMutation(internal.listings.archiveForOwner, { ownerAuthUserId, localPathID: string(input.localPathID) })
     return json({ updated: true })
-  } catch {
-    return json({ message: 'That guide could not be unpublished.' }, 404)
-  }
-}) })
+  }, 404)) })
 
-http.route({ path: '/api/owner/profile', method: 'GET', handler: httpAction(async (ctx) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    return json(await ctx.runQuery(internal.profiles.getForOwner, { ownerAuthUserId }))
-  } catch { return json({ message: 'Sign in to manage your profile.' }, 401) }
-}) })
+http.route({ path: '/api/owner/profile', method: 'GET', handler: httpAction(async (ctx) =>
+  ownerRoute(ctx, 'profile_read', 'Your profile could not be loaded. Try again.', async (ownerAuthUserId) =>
+    json(await ctx.runQuery(internal.profiles.getForOwner, { ownerAuthUserId })), 503)) })
 
-http.route({ path: '/api/owner/profile', method: 'PUT', handler: httpAction(async (ctx, request) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const input = await request.json() as Record<string, unknown>
+http.route({ path: '/api/owner/profile', method: 'PUT', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'profile_save', 'We could not save that profile.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 8_192)
     await ctx.runMutation(internal.profiles.saveForOwner, {
-      ownerAuthUserId,
-      handle: typeof input.handle === 'string' ? input.handle : undefined,
-      displayName: typeof input.displayName === 'string' ? input.displayName : undefined,
-      bio: typeof input.bio === 'string' ? input.bio : undefined,
-      isPublic: input.isPublic === true,
+      ownerAuthUserId, handle: optionalString(input.handle), displayName: optionalString(input.displayName),
+      bio: optionalString(input.bio), isPublic: input.isPublic === true,
     })
     return json({ updated: true })
-  } catch { return json({ message: 'We could not save that profile.' }, 400) }
-}) })
+  })) })
 
-http.route({ path: '/api/owner/ask-requests', method: 'GET', handler: httpAction(async (ctx) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    return json(await ctx.runQuery(internal.requests.listForOwner, { ownerAuthUserId }))
-  } catch {
-    return json({ message: 'Sign in to view your requests.' }, 401)
-  }
-}) })
+http.route({ path: '/api/owner/ask-requests', method: 'GET', handler: httpAction(async (ctx) =>
+  ownerRoute(ctx, 'ask_list', 'Your requests could not be loaded. Try again.', async (ownerAuthUserId) =>
+    json(await ctx.runQuery(internal.requests.listForOwner, { ownerAuthUserId })), 503)) })
 
-http.route({ path: '/api/owner/ask-requests', method: 'PATCH', handler: httpAction(async (ctx, request) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const input = await request.json() as Record<string, unknown>
+http.route({ path: '/api/owner/ask-requests', method: 'PATCH', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'ask_status', 'That request could not be updated.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 2_048)
     await ctx.runMutation(internal.requests.setRequestStatusForOwner, {
-      ownerAuthUserId,
-      requestId: typeof input.requestID === 'string' ? input.requestID : '',
-      status: input.status,
+      ownerAuthUserId, requestId: string(input.requestID), status: input.status,
     } as never)
     return json({ updated: true })
-  } catch {
-    return json({ message: 'That request could not be updated.' }, 404)
-  }
-}) })
+  }, 404)) })
 
-http.route({ path: '/api/owner/recommendations', method: 'GET', handler: httpAction(async (ctx, request) => {
-  try {
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
-    const requestId = new URL(request.url).searchParams.get('requestID') ?? ''
+http.route({ path: '/api/owner/recommendations', method: 'GET', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'recommendation_list', 'Recommendations are unavailable.', async (ownerAuthUserId) => {
+    const url = new URL(request.url)
+    const requestId = url.searchParams.get('requestID') ?? ''
     const result = await ctx.runQuery(internal.requests.listRecommendationsForOwner, { ownerAuthUserId, requestId } as never)
     // Older builds require coordinates for every recommendation; omit new
     // unlocated tips there rather than inventing a dangerous (0,0) location.
-    const supportsUnlocated = new URL(request.url).searchParams.get('placesVersion') === '2'
+    const supportsUnlocated = url.searchParams.get('placesVersion') === '2'
     return json(result.filter(r => supportsUnlocated || r.place.provider !== 'unresolved').map((recommendation: Doc<'recommendations'>) => ({
       id: recommendation._id,
       anonymous: recommendation.anonymous,
@@ -357,62 +392,43 @@ http.route({ path: '/api/owner/recommendations', method: 'GET', handler: httpAct
         ? { provider: 'google', providerPlaceID: recommendation.place.providerPlaceID, name: 'Saved Google place', latitude: 0, longitude: 0 }
         : recommendation.place,
       note: recommendation.note,
-      referenceURL: recommendation.referenceURL,
+      // Rows stored before links were validated could make the inbox undecodable.
+      referenceURL: storedReferenceURL(recommendation.referenceURL),
       status: recommendation.status,
       canBlockContributor: Boolean(recommendation.contributorKeyHash),
       acceptedAt: recommendation.acceptedAt,
       acceptanceOrder: recommendation.acceptanceOrder,
       submittedAt: recommendation.submittedAt,
     })))
-  } catch {
-    return json({ message: 'Recommendations are unavailable.' }, 404)
-  }
-}) })
+  }, 404)) })
 
-http.route({ path: '/api/owner/recommendations', method: 'PATCH', handler: httpAction(async (ctx, request) => {
-  try {
-    const input = await request.json() as Record<string, unknown>
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
+http.route({ path: '/api/owner/recommendations', method: 'PATCH', handler: httpAction(async (ctx, request) =>
+  // A foreign recommendation and a missing one deliberately look the same.
+  ownerRoute(ctx, 'recommendation_status', 'That recommendation could not be updated.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 2_048)
     const acceptanceOrder = await ctx.runMutation(internal.requests.setRecommendationStatusForOwner, {
-      ownerAuthUserId,
-      recommendationId: typeof input.recommendationID === 'string' ? input.recommendationID : '',
-      status: input.status,
+      ownerAuthUserId, recommendationId: string(input.recommendationID), status: input.status,
     } as never)
     return json({ updated: true, acceptanceOrder })
-  } catch {
-    // Do not distinguish a foreign recommendation from a malformed one.
-    return json({ message: 'That recommendation could not be updated.' }, 404)
-  }
-}) })
+  }, 404)) })
 
-http.route({ path: '/api/owner/recommendation-reports', method: 'POST', handler: httpAction(async (ctx, request) => {
-  try {
-    const input = await request.json() as Record<string, unknown>
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
+http.route({ path: '/api/owner/recommendation-reports', method: 'POST', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'recommendation_report', 'That recommendation could not be reported.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 2_048)
     await ctx.runMutation(internal.requests.reportRecommendationForOwner, {
-      ownerAuthUserId,
-      recommendationId: typeof input.recommendationID === 'string' ? input.recommendationID : '',
-      reason: input.reason,
+      ownerAuthUserId, recommendationId: string(input.recommendationID), reason: input.reason,
     } as never)
     return json({ reported: true })
-  } catch {
-    return json({ message: 'That recommendation could not be reported.' }, 404)
-  }
-}) })
+  }, 404)) })
 
-http.route({ path: '/api/owner/recommendation-blocks', method: 'POST', handler: httpAction(async (ctx, request) => {
-  try {
-    const input = await request.json() as Record<string, unknown>
-    const ownerAuthUserId = await requireOwnerAuthUserId(ctx)
+http.route({ path: '/api/owner/recommendation-blocks', method: 'POST', handler: httpAction(async (ctx, request) =>
+  ownerRoute(ctx, 'recommendation_block', 'That contributor could not be blocked.', async (ownerAuthUserId) => {
+    const input = await readJSON(request, 2_048)
     await ctx.runMutation(internal.requests.blockRecommendationContributorForOwner, {
-      ownerAuthUserId,
-      recommendationId: typeof input.recommendationID === 'string' ? input.recommendationID : '',
+      ownerAuthUserId, recommendationId: string(input.recommendationID),
     } as never)
     return json({ blocked: true })
-  } catch {
-    return json({ message: 'That contributor could not be blocked.' }, 404)
-  }
-}) })
+  }, 404)) })
 
 // Native cloud AI is owner-only and receives only text explicitly selected in
 // the app's per-request consent sheet. Authentication runs before the body is
@@ -454,7 +470,8 @@ http.route({ path: '/api/ai/suggestions', method: 'POST', handler: httpAction(as
         vary: 'Origin',
       },
     })
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'cloud_ai', error)
     // Never log prompts, journal text, source IDs, or provider responses.
     return json({ message: 'Cloud intelligence is temporarily unavailable. Your journal was not changed.' }, 503)
   }
@@ -481,7 +498,8 @@ http.route({ path: '/api/owner/places/autocomplete', method: 'POST', handler: ht
   if (!input) return json({ message: 'Enter at least two characters to search.' }, 400)
   try {
     await ctx.runMutation(internal.placeLimits.consumeOwnerSearch, { ownerAuthUserId })
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'place_search_budget', error)
     return json({ message: 'Place search limit reached. Try again later.' }, 429)
   }
   try {
@@ -489,7 +507,8 @@ http.route({ path: '/api/owner/places/autocomplete', method: 'POST', handler: ht
     return new Response(JSON.stringify(suggestions), {
       headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
     })
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'place_autocomplete', error)
     return json({ message: 'Place suggestions are temporarily unavailable.' }, 503)
   }
 }) })
@@ -504,7 +523,9 @@ http.route({ path: '/api/owner/places/search', method: 'POST', handler: httpActi
 
   let body: unknown
   try {
-    body = await request.json()
+    const raw = await readBoundedRequestBody(request, 2_048)
+    if (raw === null) return json({ message: 'Place search input is too long.' }, 413)
+    body = JSON.parse(raw)
   } catch {
     return json({ message: 'Enter a place to search.' }, 400)
   }
@@ -514,13 +535,15 @@ http.route({ path: '/api/owner/places/search', method: 'POST', handler: httpActi
   }
   try {
     await ctx.runMutation(internal.placeLimits.consumeOwnerSearch, { ownerAuthUserId })
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'place_search_budget', error)
     return json({ message: 'Place search limit reached. Try again later.' }, 429)
   }
   try {
     const places = await ctx.runAction(internal.places.search, input)
     return json(places.map(toNativePlace))
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'place_search', error)
     return json({ message: 'Place search is temporarily unavailable.' }, 503)
   }
 }) })
@@ -544,7 +567,8 @@ http.route({ path: '/api/owner/places/details', method: 'GET', handler: httpActi
     return new Response(JSON.stringify(toNativePlace(place)), {
       headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
     })
-  } catch {
+  } catch (error) {
+    await reportFailure(ctx, 'place_details', error)
     return json({ message: 'Place details are temporarily unavailable.' }, 503)
   }
 }) })
@@ -555,6 +579,8 @@ http.route({ path: '/api/owner/imports', method: 'POST', handler: httpAction(asy
   let ownerAuthUserId: string
   try { ownerAuthUserId = await requireOwnerAuthUserId(ctx) }
   catch { return privateJson({ message: 'Sign in to import a reel.' }, 401) }
+  // Refuse before a quota is charged; the queued job could only ever fail.
+  if (!reelImportCapabilities().reelLinks) return privateJson({ message: 'Reel links can’t be imported right now.' }, 503)
   const raw = await readReelImportBody(request)
   const input = raw === null ? null : parseImportBody(raw)
   const idempotencyKey = safeIdempotencyKey(input?.idempotencyKey)
@@ -572,6 +598,7 @@ const ownerVideoUpload = httpAction(async (ctx, request) => {
   let ownerAuthUserId: string
   try { ownerAuthUserId = await requireOwnerAuthUserId(ctx) }
   catch { return privateJson({ message: 'Sign in to upload a clip.' }, 401) }
+  if (!reelImportCapabilities().reelUploads) return privateJson({ message: 'Video import isn’t available right now.' }, 503)
   const url = new URL(request.url)
   const importId = safeImportId(url.searchParams.get('importId'))
   const idempotencyKey = safeIdempotencyKey(url.searchParams.get('idempotencyKey'))
